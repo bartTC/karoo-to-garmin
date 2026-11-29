@@ -6,16 +6,29 @@ from garminconnect import (
     GarminConnectConnectionError,
     GarminConnectTooManyRequestsError,
 )
-from helpers import FakeGarmin
 
-from karoo_to_garmin.errors import GarminAuthError, GarminError, GarminRateLimitError
-from karoo_to_garmin.garmin import DUPLICATE, UPLOADED, GarminConnect, Upload, Uploaded, _activity_id, find_upload
+from karoo_to_garmin.errors import (
+    GarminAuthError,
+    GarminError,
+    GarminRateLimitError,
+)
+from karoo_to_garmin.garmin import (
+    DUPLICATE,
+    UPLOADED,
+    GarminConnect,
+    Upload,
+    Uploaded,
+    _activity_id,
+    find_upload,
+)
+from tests.helpers import FakeGarmin
 
 LOGIN = ("me@example.com", "hunter2")
 
 
 def never():
-    raise AssertionError("must not be asked")
+    msg = "must not be asked"
+    raise AssertionError(msg)
 
 
 def connect(tmp_path, fake, saved_tokens=False) -> GarminConnect:
@@ -56,7 +69,9 @@ def test_one_time_code_is_asked_for_when_garmin_wants_it(tmp_path):
 
 
 def test_wrong_password_is_an_auth_error(tmp_path):
-    fake = FakeGarmin(tokens="none", login_error=GarminConnectAuthenticationError("401 Unauthorized"))
+    fake = FakeGarmin(
+        tokens="none", login_error=GarminConnectAuthenticationError("401 Unauthorized")
+    )
     with pytest.raises(GarminAuthError, match="login failed: 401 Unauthorized"):
         connect(tmp_path, fake).login(lambda: LOGIN, never)
 
@@ -69,7 +84,9 @@ def test_rate_limited_login_is_not_retried_with_credentials(tmp_path):
 
 
 def test_unreachable_garmin_is_a_garmin_error(tmp_path):
-    fake = FakeGarmin(tokens="none", login_error=GarminConnectConnectionError("timeout"))
+    fake = FakeGarmin(
+        tokens="none", login_error=GarminConnectConnectionError("timeout")
+    )
     with pytest.raises(GarminError, match="Could not reach Garmin Connect: timeout"):
         connect(tmp_path, fake).login(lambda: LOGIN, never)
 
@@ -113,10 +130,11 @@ def test_refusal_without_a_response_is_a_plain_garmin_error(tmp_path):
     garmin, fake = logged_in(tmp_path)
 
     def unreadable(path):
-        raise GarminConnectConnectionError("Failed to read file a.fit: gone")
+        msg = "Failed to read file a.fit: gone"
+        raise GarminConnectConnectionError(msg)
 
     fake.upload_activity = unreadable
-    with pytest.raises(GarminError, match="refused a.fit: Failed to read file"):
+    with pytest.raises(GarminError, match=r"refused a\.fit: Failed to read file"):
         garmin.upload(tmp_path / "a.fit")
 
 
@@ -125,7 +143,9 @@ def test_upload_before_login_is_refused(tmp_path):
         GarminConnect(tmp_path / "tokens").upload(tmp_path / "a.fit")
 
 
-@pytest.mark.parametrize("answer", [{"detailedImportResult": {"successes": []}}, {}, None])
+@pytest.mark.parametrize(
+    "answer", [{"detailedImportResult": {"successes": []}}, {}, None]
+)
 def test_an_answer_without_an_id_is_still_an_upload(tmp_path, answer):
     # Garmin accepts some files first and processes them later.
     assert _activity_id(answer) is None
@@ -162,7 +182,10 @@ def test_uploads_are_this_devices_activities_with_their_start_in_utc(tmp_path):
 @pytest.mark.parametrize("seconds", [0, 1, 2, 5])
 def test_find_upload_allows_for_the_karoos_early_session_start(seconds):
     upload = Uploaded(11, RIDE_START - timedelta(seconds=seconds))
-    assert find_upload([upload, Uploaded(12, RIDE_START.replace(hour=15))], RIDE_START) == upload
+    assert (
+        find_upload([upload, Uploaded(12, RIDE_START.replace(hour=15))], RIDE_START)
+        == upload
+    )
 
 
 def test_find_upload_finds_nothing_when_the_ride_is_not_there():
@@ -172,13 +195,19 @@ def test_find_upload_finds_nothing_when_the_ride_is_not_there():
 
 def test_find_upload_refuses_to_guess_between_two_candidates():
     twins = [Uploaded(11, RIDE_START), Uploaded(12, RIDE_START.replace(second=2))]
-    with pytest.raises(GarminError, match="has 2 activities from this device starting around 2026-10-03 09:30:00"):
+    with pytest.raises(
+        GarminError,
+        match="has 2 activities from this device starting around 2026-10-03 09:30:00",
+    ):
         find_upload(twins, RIDE_START)
 
 
 def test_delete_removes_exactly_that_activity(tmp_path):
     garmin, fake = logged_in(tmp_path)
-    fake.on_garmin = [listed(11, "2026-10-03 09:29:59"), listed(13, "2026-10-01 15:39:59")]
+    fake.on_garmin = [
+        listed(11, "2026-10-03 09:29:59"),
+        listed(13, "2026-10-01 15:39:59"),
+    ]
     garmin.delete(11)
     assert fake.deleted == [11]
     assert [a["activityId"] for a in fake.on_garmin] == [13]
@@ -194,9 +223,21 @@ def test_failed_delete_is_a_garmin_error(tmp_path):
 @pytest.mark.parametrize(
     ("raised", "error", "message"),
     [
-        (GarminConnectTooManyRequestsError("429"), GarminRateLimitError, "rate limiting requests"),
-        (GarminConnectAuthenticationError("401"), GarminAuthError, "login is no longer accepted"),
-        (GarminConnectConnectionError("timeout"), GarminError, "Could not read the activities from Garmin Connect: timeout"),
+        (
+            GarminConnectTooManyRequestsError("429"),
+            GarminRateLimitError,
+            "rate limiting requests",
+        ),
+        (
+            GarminConnectAuthenticationError("401"),
+            GarminAuthError,
+            "login is no longer accepted",
+        ),
+        (
+            GarminConnectConnectionError("timeout"),
+            GarminError,
+            "Could not read the activities from Garmin Connect: timeout",
+        ),
     ],
 )
 def test_listing_errors_are_translated(tmp_path, raised, error, message):

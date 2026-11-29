@@ -5,14 +5,16 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers import EDGE, FakeGarmin, FakeIntervals, activity, garmin_copy
 
 from karoo_to_garmin import cli, fit
 from karoo_to_garmin.garmin import GarminConnect
+from tests.helpers import EDGE, FakeGarmin, FakeIntervals, activity, garmin_copy
 
 RIDES = [
     activity("i1", "2026-10-01T15:40:00", name="Endurance ride"),
-    activity("i2", "2026-10-02T10:20:00", name="Trail run", device="Garmin Forerunner 965"),
+    activity(
+        "i2", "2026-10-02T10:20:00", name="Trail run", device="Garmin Forerunner 965"
+    ),
     activity("i3", "2026-10-03T09:30:00", name="Lunch ride"),
 ]
 FILES = ["2026-10-01_i1.fit", "2026-10-03_i3.fit"]
@@ -20,16 +22,33 @@ FILES = ["2026-10-01_i1.fit", "2026-10-03_i3.fit"]
 
 @pytest.fixture
 def run(monkeypatch, capsys):
-    """Run main() with the given argv against the fakes, return what it printed and its exit code."""
+    """Run main() with the given argv against the fakes; return output and exit code."""
 
-    def go(site, garmin=None, *argv, tty=False, confirm=None, unit_id=str(EDGE.unit_id), key="k", env=None):
+    def go(
+        site,
+        garmin=None,
+        *argv,
+        tty=False,
+        confirm=None,
+        unit_id=str(EDGE.unit_id),
+        key="k",
+        env=None,
+    ):
         garmin = garmin or FakeGarmin(tokens="none")
-        monkeypatch.setattr(cli, "Client", lambda api_key, athlete_id: site.client(api_key, athlete_id))
-        monkeypatch.setattr(cli, "GarminConnect", lambda token_dir: GarminConnect(token_dir, api=garmin.api))
+        monkeypatch.setattr(cli, "Client", site.client)
+        monkeypatch.setattr(
+            cli,
+            "GarminConnect",
+            lambda token_dir: GarminConnect(token_dir, api=garmin.api),
+        )
         monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: tty, raising=False)
         if confirm is not None:
             monkeypatch.setattr(cli.Confirm, "ask", lambda *a, **kw: confirm)
-        for name, value in {"GARMIN_UNIT_ID": unit_id, "INTERVALS_ICU_API_KEY": key, **(env or {})}.items():
+        for name, value in {
+            "GARMIN_UNIT_ID": unit_id,
+            "INTERVALS_ICU_API_KEY": key,
+            **(env or {}),
+        }.items():
             if value:
                 monkeypatch.setenv(name, value)
         monkeypatch.setattr(cli.sys, "argv", ["karoo-to-garmin", *argv])
@@ -55,13 +74,15 @@ def test_dry_run_rewrites_the_karoo_rides_but_never_contacts_garmin(run):
     site, garmin = FakeIntervals(RIDES), FakeGarmin()
     out, code = run(site, garmin, "--dry-run")
     assert code == 0
-    assert "Endurance ride" in out and "Lunch ride" in out
+    assert "Endurance ride" in out
+    assert "Lunch ride" in out
     assert "Trail run" not in out
     assert "2 to upload · 0 already uploaded" in out
     assert "Recorded as: Garmin Edge 1050 · unit 3000000001" in out
     assert "nothing uploaded and nothing deleted" in out
     assert sorted(p.name for p in Path("fit/garmin").iterdir()) == FILES
-    assert garmin.logins == [] and garmin.uploaded == []
+    assert garmin.logins == []
+    assert garmin.uploaded == []
     assert record() == {}
 
 
@@ -72,7 +93,8 @@ def test_yes_uploads_the_karoo_rides_oldest_first_and_records_them(run):
     assert garmin.uploaded == FILES
     assert garmin.logins == [("me@example.com", "hunter2")]
     assert "2 rides on Garmin Connect" in out
-    # Nothing came back from Garmin in this test, and the run from the Garmin watch is not a copy.
+    # Nothing came back from Garmin in this test, and the run from the Garmin
+    # watch is not a copy.
     assert site.deleted == []
     assert "2 copies not back from Garmin Connect yet" in out
     assert set(record()) == {"i1", "i3"}
@@ -81,7 +103,16 @@ def test_yes_uploads_the_karoo_rides_oldest_first_and_records_them(run):
 
 def test_uploaded_file_carries_the_configured_device(run):
     site = FakeIntervals(RIDES)
-    run(site, None, "--yes", env={**WITH_LOGIN, "GARMIN_PRODUCT_ID": "3122", "GARMIN_SOFTWARE_VERSION": "950"})
+    run(
+        site,
+        None,
+        "--yes",
+        env={
+            **WITH_LOGIN,
+            "GARMIN_PRODUCT_ID": "3122",
+            "GARMIN_SOFTWARE_VERSION": "950",
+        },
+    )
     [file_id] = fit._decode(Path("fit/garmin") / FILES[0])["file_id_mesgs"]
     assert (file_id["product"], file_id["serial_number"]) == (3122, EDGE.unit_id)
 
@@ -125,9 +156,15 @@ def test_no_karoo_rides_in_the_period(run):
 def test_period_defaults_to_the_last_90_days_and_follows_the_flags(run):
     site = FakeIntervals([])
     run(site, None, "--since", "2026-09-01", "--until", "2026-09-30")
-    assert dict(site.requests[-1].url.params) == {"oldest": "2026-09-01", "newest": "2026-09-30"}
+    assert dict(site.requests[-1].url.params) == {
+        "oldest": "2026-09-01",
+        "newest": "2026-09-30",
+    }
     run(site, None, "--until", "2026-06-30")
-    assert dict(site.requests[-1].url.params) == {"oldest": "2026-04-01", "newest": "2026-06-30"}
+    assert dict(site.requests[-1].url.params) == {
+        "oldest": "2026-04-01",
+        "newest": "2026-06-30",
+    }
 
 
 def test_athlete_id_comes_from_the_environment(run):
@@ -146,7 +183,8 @@ def test_confirmation_no_uploads_nothing(run):
     garmin = FakeGarmin()
     out, _ = run(FakeIntervals(RIDES), garmin, tty=True, confirm=False)
     assert "Cancelled, nothing changed" in out
-    assert garmin.logins == [] and record() == {}
+    assert garmin.logins == []
+    assert record() == {}
 
 
 def test_without_a_terminal_nothing_is_uploaded_unasked(run):
@@ -167,7 +205,9 @@ def test_without_a_terminal_nothing_is_uploaded_unasked(run):
         (WITH_LOGIN, []),
     ],
 )
-def test_only_the_missing_credentials_are_asked_for(run, monkeypatch, configured, asked_for):
+def test_only_the_missing_credentials_are_asked_for(
+    run, monkeypatch, configured, asked_for
+):
     answers = {"  Email": "me@example.com", "  Password": "hunter2"}
     asked = []
 
@@ -191,7 +231,11 @@ def test_only_the_missing_credentials_are_asked_for(run, monkeypatch, configured
 
 
 def test_saved_token_means_no_question_at_all(run, monkeypatch):
-    monkeypatch.setattr(cli.Prompt, "ask", lambda *a, **kw: pytest.fail("asked although a token is saved"))
+    monkeypatch.setattr(
+        cli.Prompt,
+        "ask",
+        lambda *a, **kw: pytest.fail("asked although a token is saved"),
+    )
     site = FakeIntervals(RIDES[:2])
     run(site, None, "--yes", env=WITH_LOGIN)
     monkeypatch.delenv("GARMIN_EMAIL")
@@ -220,7 +264,12 @@ def test_unattended_run_cannot_answer_a_one_time_code(run):
 
 def test_failure_midway_keeps_what_was_uploaded_and_resumes(run):
     site = FakeIntervals(RIDES)
-    out, code = run(site, FakeGarmin(tokens="none", uploads={FILES[1]: 429}), "--yes", env=WITH_LOGIN)
+    out, code = run(
+        site,
+        FakeGarmin(tokens="none", uploads={FILES[1]: 429}),
+        "--yes",
+        env=WITH_LOGIN,
+    )
     assert code == 1
     assert "Stopped after 1 of 2 rides" in out
     assert "rate limiting uploads" in out
@@ -257,7 +306,8 @@ def test_unreadable_ride_is_skipped_and_the_others_still_go(run):
     garmin = FakeGarmin(tokens="none")
     out, code = run(site, garmin, "--yes", env=WITH_LOGIN)
     assert code == 0
-    assert "Skipped" in out and "not a readable FIT file" in out
+    assert "Skipped" in out
+    assert "not a readable FIT file" in out
     assert garmin.uploaded == [FILES[1]]
 
 
@@ -275,7 +325,9 @@ def test_nothing_usable_ends_before_any_question(run):
 
 def test_copy_garmin_sends_back_is_deleted_right_after_the_upload(run):
     site = FakeIntervals(RIDES)
-    out, code = run(site, FakeGarmin(tokens="none", sends_back_to=site), "--yes", env=WITH_LOGIN)
+    out, code = run(
+        site, FakeGarmin(tokens="none", sends_back_to=site), "--yes", env=WITH_LOGIN
+    )
     assert code == 0
     assert site.deleted == ["g-i1", "g-i3"]
     # The Karoo originals and the run from the Garmin watch are all still there.
@@ -301,7 +353,9 @@ def test_run_waits_for_a_copy_that_takes_a_moment(run, monkeypatch):
 
 def test_run_gives_up_waiting_and_leaves_a_late_copy_to_the_next_run(run):
     site = FakeIntervals(RIDES, late=True)
-    out, code = run(site, FakeGarmin(tokens="none", sends_back_to=site), "--yes", env=WITH_LOGIN)
+    out, code = run(
+        site, FakeGarmin(tokens="none", sends_back_to=site), "--yes", env=WITH_LOGIN
+    )
     assert code == 0
     assert site.deleted == []
     assert "2 copies not back from Garmin Connect yet; the next run removes them" in out
@@ -319,12 +373,19 @@ def test_run_gives_up_waiting_and_leaves_a_late_copy_to_the_next_run(run):
     "settings",
     [
         {"icu_garmin_sync_activities": False},
-        {"icu_garmin_sync_activities": True, "garmin_sync_activity_types": ["Run", "Swim"]},
+        {
+            "icu_garmin_sync_activities": True,
+            "garmin_sync_activity_types": ["Run", "Swim"],
+        },
     ],
 )
-def test_no_waiting_when_the_account_takes_no_rides_from_garmin(run, monkeypatch, settings):
+def test_no_waiting_when_the_account_takes_no_rides_from_garmin(
+    run, monkeypatch, settings
+):
     monkeypatch.setattr(cli, "COPY_WAIT", 60)
-    monkeypatch.setattr(cli.time, "sleep", lambda s: pytest.fail("waited for a copy that cannot come"))
+    monkeypatch.setattr(
+        cli.time, "sleep", lambda s: pytest.fail("waited for a copy that cannot come")
+    )
     site = FakeIntervals(RIDES)
     site.athlete = settings
     garmin = FakeGarmin(tokens="none")
@@ -338,7 +399,8 @@ def test_no_waiting_when_the_account_takes_no_rides_from_garmin(run, monkeypatch
 
 
 def test_a_copy_that_is_there_anyway_is_still_removed(run):
-    # The settings say no rides come from Garmin, yet one sits in the list, e.g. from before the setting changed.
+    # The settings say no rides come from Garmin, yet one sits in the list, e.g.
+    # from before the setting changed.
     site = FakeIntervals([*RIDES, garmin_copy(RIDES[0])])
     site.athlete = {"icu_garmin_sync_activities": False}
     run(site, FakeGarmin(tokens="none"), "--yes", env=WITH_LOGIN)
@@ -358,7 +420,8 @@ def test_cleanup_deletes_copies_and_uploads_nothing(run):
     assert code == 0
     assert site.deleted == ["g-i1"]
     # Both Karoo rides are still waiting for their upload, and stay that way.
-    assert garmin.logins == [] and garmin.uploaded == []
+    assert garmin.logins == []
+    assert garmin.uploaded == []
     assert site.downloads == []
     assert record() == {}
     assert "to upload" not in out
@@ -401,13 +464,21 @@ def test_dry_run_lists_copies_and_deletes_nothing(run):
     ("argv", "copies", "question"),
     [
         ((), 0, "Upload 2 rides to Garmin Connect?"),
-        ((), 1, "Upload 2 rides to Garmin Connect and delete 1 copy from intervals.icu?"),
+        (
+            (),
+            1,
+            "Upload 2 rides to Garmin Connect and delete 1 copy from intervals.icu?",
+        ),
         (("--cleanup",), 1, "Delete 1 copy from intervals.icu?"),
     ],
 )
-def test_the_question_names_everything_a_yes_sets_in_motion(run, monkeypatch, argv, copies, question):
+def test_the_question_names_everything_a_yes_sets_in_motion(
+    run, monkeypatch, argv, copies, question
+):
     asked = []
-    monkeypatch.setattr(cli.Confirm, "ask", lambda prompt, **kw: asked.append(prompt.strip()) or False)
+    monkeypatch.setattr(
+        cli.Confirm, "ask", lambda prompt, **kw: asked.append(prompt.strip()) or False
+    )
     # A copy of a ride from before the period's uploads, e.g. one put on Garmin by hand.
     extra = [garmin_copy(RIDES[0])][:copies]
     run(FakeIntervals([*RIDES, *extra]), None, *argv, tty=True)
@@ -416,9 +487,16 @@ def test_the_question_names_everything_a_yes_sets_in_motion(run, monkeypatch, ar
 
 def test_a_ride_garmin_already_had_is_not_waited_for(run, monkeypatch):
     monkeypatch.setattr(cli, "COPY_WAIT", 60)
-    monkeypatch.setattr(cli.time, "sleep", lambda s: pytest.fail("waited for a copy that will not come"))
+    monkeypatch.setattr(
+        cli.time, "sleep", lambda s: pytest.fail("waited for a copy that will not come")
+    )
     site = FakeIntervals([RIDES[2]])
-    out, code = run(site, FakeGarmin(tokens="none", uploads={FILES[1]: 409}), "--yes", env=WITH_LOGIN)
+    out, code = run(
+        site,
+        FakeGarmin(tokens="none", uploads={FILES[1]: 409}),
+        "--yes",
+        env=WITH_LOGIN,
+    )
     assert code == 0
     assert "was already there" in out
     assert "not back from Garmin Connect yet" not in out
@@ -444,22 +522,45 @@ def session_of(filename: str) -> dict:
 
 def test_uploaded_file_carries_calories_work_and_the_kind_of_cycling(run):
     rides = [
-        activity("i1", "2026-10-01T15:40:00", calories=572, icu_joules=526368, trainer=True),
-        activity("i3", "2026-10-03T09:30:00", calories=1760, icu_joules=1619930, type="GravelRide"),
+        activity(
+            "i1", "2026-10-01T15:40:00", calories=572, icu_joules=526368, trainer=True
+        ),
+        activity(
+            "i3",
+            "2026-10-03T09:30:00",
+            calories=1760,
+            icu_joules=1619930,
+            type="GravelRide",
+        ),
     ]
     garmin = FakeGarmin(tokens="none")
     out, _ = run(FakeIntervals(rides), garmin, "--yes", env=WITH_LOGIN)
     indoor, gravel = session_of(FILES[0]), session_of(FILES[1])
-    assert (indoor["total_calories"], indoor["total_work"], indoor["sub_sport"]) == (572, 526368, "indoor_cycling")
-    assert (gravel["total_calories"], gravel["total_work"], gravel["sub_sport"]) == (1760, 1619930, "gravel_cycling")
+    assert (indoor["total_calories"], indoor["total_work"], indoor["sub_sport"]) == (
+        572,
+        526368,
+        "indoor_cycling",
+    )
+    assert (gravel["total_calories"], gravel["total_work"], gravel["sub_sport"]) == (
+        1760,
+        1619930,
+        "gravel_cycling",
+    )
     # And that is what Garmin reads from them.
-    assert [(a["calories"], a["subSport"]) for a in garmin.on_garmin] == [(572, "indoor_cycling"), (1760, "gravel_cycling")]
-    assert "Indoor cycling" in out and "Gravel cycling" in out and "1760" in out
+    assert [(a["calories"], a["subSport"]) for a in garmin.on_garmin] == [
+        (572, "indoor_cycling"),
+        (1760, "gravel_cycling"),
+    ]
+    assert "Indoor cycling" in out
+    assert "Gravel cycling" in out
+    assert "1760" in out
 
 
 def test_a_ride_intervals_knows_no_calories_for_goes_up_without(run):
     rides = [activity("i1", "2026-10-01T15:40:00", calories=None, icu_joules=None)]
-    _, code = run(FakeIntervals(rides), FakeGarmin(tokens="none"), "--yes", env=WITH_LOGIN)
+    _, code = run(
+        FakeIntervals(rides), FakeGarmin(tokens="none"), "--yes", env=WITH_LOGIN
+    )
     assert code == 0
     assert "total_calories" not in session_of(FILES[0])
 
@@ -471,18 +572,22 @@ def test_the_copy_is_rewritten_on_every_run_with_what_intervals_says_now(run):
     site.activities[0]["calories"] = 520
     site.activities[0]["type"] = "MountainBikeRide"
     run(site, None, "--dry-run")
-    assert (session_of(FILES[0])["total_calories"], session_of(FILES[0])["sub_sport"]) == (520, "mountain")
+    assert (
+        session_of(FILES[0])["total_calories"],
+        session_of(FILES[0])["sub_sport"],
+    ) == (520, "mountain")
     # The original was fetched once.
     assert len(site.downloads) == 1
 
 
 def uploaded_once(run, site) -> FakeGarmin:
-    """A Garmin account that got the site's rides in an earlier run, before intervals.icu had calories for them."""
+    """A Garmin account that got the site's rides before intervals.icu had calories."""
     for a in site.activities:
         a["calories"] = None
     garmin = FakeGarmin(tokens="none", sends_back_to=site)
     run(site, garmin, "--yes", env=WITH_LOGIN)
-    assert garmin.on_garmin and all(a["calories"] is None for a in garmin.on_garmin)
+    assert garmin.on_garmin
+    assert all(a["calories"] is None for a in garmin.on_garmin)
     for a in site.activities:
         a["calories"] = 650
     return garmin
@@ -510,7 +615,17 @@ def test_replace_only_touches_the_period_asked_for(run):
     site = FakeIntervals(RIDES)
     garmin = uploaded_once(run, site)
     kept = garmin.on_garmin[0]["activityId"]
-    run(site, garmin, "--replace", "--yes", "--since", "2026-10-03", "--until", "2026-10-03", env=WITH_LOGIN)
+    run(
+        site,
+        garmin,
+        "--replace",
+        "--yes",
+        "--since",
+        "2026-10-03",
+        "--until",
+        "2026-10-03",
+        env=WITH_LOGIN,
+    )
     assert garmin.uploaded[2:] == [FILES[1]]
     assert kept in {a["activityId"] for a in garmin.on_garmin}
     assert [a["calories"] for a in garmin.on_garmin] == [None, 650]
@@ -522,16 +637,21 @@ def test_replace_also_uploads_what_was_never_uploaded(run):
     site.activities.append(dict(RIDES[2]))
     out, _ = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
     assert "2 to upload (1 of them again)" in out
-    assert len(garmin.on_garmin) == 2 and len(garmin.deleted) == 1
+    assert len(garmin.on_garmin) == 2
+    assert len(garmin.deleted) == 1
 
 
 def test_replace_asks_with_the_deletion_spelled_out(run, monkeypatch):
     site = FakeIntervals(RIDES)
     garmin = uploaded_once(run, site)
     asked = []
-    monkeypatch.setattr(cli.Confirm, "ask", lambda prompt, **kw: asked.append(prompt.strip()) or False)
+    monkeypatch.setattr(
+        cli.Confirm, "ask", lambda prompt, **kw: asked.append(prompt.strip()) or False
+    )
     run(site, garmin, "--replace", tty=True)
-    assert asked == ["Upload 2 rides to Garmin Connect, deleting 2 old versions there first?"]
+    assert asked == [
+        "Upload 2 rides to Garmin Connect, deleting 2 old versions there first?"
+    ]
     assert garmin.deleted == []
 
 
@@ -541,7 +661,8 @@ def test_replace_dry_run_touches_nothing(run):
     logins = len(garmin.logins)
     out, _ = run(site, garmin, "--replace", "--dry-run")
     assert "2 to upload (2 of them again)" in out
-    assert garmin.deleted == [] and len(garmin.logins) == logins
+    assert garmin.deleted == []
+    assert len(garmin.logins) == logins
     assert set(record()) == {"i1", "i3"}
 
 
@@ -559,7 +680,8 @@ def test_replace_uploads_a_ride_whose_old_version_was_deleted_by_hand(run):
 def test_replace_says_so_when_garmin_keeps_the_version_it_has(run):
     site = FakeIntervals(RIDES)
     garmin = uploaded_once(run, site)
-    # Garmin has the rides, but files them under another device, so the old versions are not found.
+    # Garmin has the rides, but files them under another device, so the old
+    # versions are not found.
     for a in garmin.on_garmin:
         a["deviceId"] = 3999999999
     garmin.upload_status = {FILES[0]: 409, FILES[1]: 409}
@@ -576,7 +698,8 @@ def test_failed_delete_stops_the_run_and_the_ride_stays_recorded(run):
     garmin.fail_delete = True
     out, code = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
     assert code == 1
-    assert "Stopped after 0 of 2 rides" in out and "did not delete activity" in out
+    assert "Stopped after 0 of 2 rides" in out
+    assert "did not delete activity" in out
     assert len(garmin.on_garmin) == 2
     assert set(record()) == {"i1", "i3"}
 
@@ -594,14 +717,21 @@ def test_upload_that_fails_after_the_delete_is_made_up_for_by_the_next_run(run):
     garmin.upload_status = {}
     out, _ = run(site, garmin, "--yes", env=WITH_LOGIN)
     assert "1 to upload · 1 already uploaded" in out
-    assert len(garmin.on_garmin) == 2 and set(record()) == {"i1", "i3"}
+    assert len(garmin.on_garmin) == 2
+    assert set(record()) == {"i1", "i3"}
 
 
 def test_replace_refuses_to_pick_between_two_activities_at_the_same_start(run):
     site = FakeIntervals(RIDES)
     garmin = uploaded_once(run, site)
     # The real Edge recorded the same ride alongside the Karoo.
-    garmin.on_garmin.append({**garmin.on_garmin[0], "activityId": 9999, "startTimeGMT": "2026-10-01 15:40:02"})
+    garmin.on_garmin.append(
+        {
+            **garmin.on_garmin[0],
+            "activityId": 9999,
+            "startTimeGMT": "2026-10-01 15:40:02",
+        }
+    )
     out, code = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
     assert code == 1
     assert "2 activities from this device" in out
@@ -613,7 +743,8 @@ def test_cleanup_wins_over_replace(run):
     garmin = uploaded_once(run, site)
     uploads = len(garmin.uploaded)
     run(site, garmin, "--cleanup", "--replace", "--yes")
-    assert len(garmin.uploaded) == uploads and garmin.deleted == []
+    assert len(garmin.uploaded) == uploads
+    assert garmin.deleted == []
 
 
 def test_missing_unit_id_is_explained(run):
@@ -651,7 +782,10 @@ def test_missing_api_key_is_asked_for_in_a_terminal(run, monkeypatch, configured
     # Hidden while typing, like a password.
     assert asked == [("  API key", True)]
     assert "https://intervals.icu/settings" in out
-    assert site.requests[-1].headers["authorization"] == httpx.BasicAuth("API_KEY", "typedkey")._auth_header
+    assert (
+        site.requests[-1].headers["authorization"]
+        == httpx.BasicAuth("API_KEY", "typedkey")._auth_header
+    )
 
 
 def test_empty_answer_for_the_api_key_is_an_error(run, monkeypatch):
@@ -666,19 +800,25 @@ def test_empty_answer_for_the_api_key_is_an_error(run, monkeypatch):
 def test_api_key_flag_wins_over_the_environment(run):
     site = FakeIntervals([])
     run(site, None, "--api-key", "fromflag", key="fromenv")
-    assert site.requests[-1].headers["authorization"] == httpx.BasicAuth("API_KEY", "fromflag")._auth_header
+    assert (
+        site.requests[-1].headers["authorization"]
+        == httpx.BasicAuth("API_KEY", "fromflag")._auth_header
+    )
 
 
 def test_rejected_api_key_points_to_the_settings_page(run):
     out, code = run(FakeIntervals([], status=403), None, "--dry-run")
     assert code == 1
-    assert "rejected the credentials" in out and "intervals.icu/settings" in out
+    assert "rejected the credentials" in out
+    assert "intervals.icu/settings" in out
 
 
 def test_state_dir_follows_xdg(tmp_path):
     assert cli.state_dir() == tmp_path / "state" / "karoo-to-garmin"
 
 
-@pytest.mark.parametrize(("seconds", "text"), [(840, "14 min"), (7200, "2:00 h"), (3600, "1:00 h")])
+@pytest.mark.parametrize(
+    ("seconds", "text"), [(840, "14 min"), (7200, "2:00 h"), (3600, "1:00 h")]
+)
 def test_fmt_duration(seconds, text):
     assert cli.fmt_duration(seconds) == text

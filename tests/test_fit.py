@@ -1,10 +1,10 @@
 import pytest
 from fit_file_faker.vendor.fit_tool.profile.profile_type import Manufacturer
-from helpers import EDGE, KAROO_SERIAL, karoo_fit
 
 from karoo_to_garmin import fit
 from karoo_to_garmin.errors import FitError
 from karoo_to_garmin.fit import Additions, Device, convert
+from tests.helpers import EDGE, KAROO_SERIAL, karoo_fit
 
 
 @pytest.fixture
@@ -20,9 +20,17 @@ def test_convert_names_the_garmin_device_everywhere_the_karoo_was(original, tmp_
     messages = fit._decode(out)
 
     [file_id] = messages["file_id_mesgs"]
-    assert (file_id["manufacturer"], file_id["product"], file_id["serial_number"]) == ("garmin", 4440, EDGE.unit_id)
+    assert (file_id["manufacturer"], file_id["product"], file_id["serial_number"]) == (
+        "garmin",
+        4440,
+        EDGE.unit_id,
+    )
     [creator] = messages["device_info_mesgs"]
-    assert (creator["manufacturer"], creator["product"], creator["serial_number"]) == ("garmin", 4440, EDGE.unit_id)
+    assert (creator["manufacturer"], creator["product"], creator["serial_number"]) == (
+        "garmin",
+        4440,
+        EDGE.unit_id,
+    )
     assert messages["file_creator_mesgs"] == [{"software_version": 3133}]
     assert KAROO_SERIAL not in {file_id["serial_number"], creator["serial_number"]}
 
@@ -46,13 +54,14 @@ def test_convert_rejects_bytes_that_are_no_fit_file(tmp_path):
     broken = tmp_path / "broken.fit"
     broken.write_bytes(b"this is not a fit file at all")
     out = tmp_path / "garmin.fit"
-    with pytest.raises(FitError, match="broken.fit is not a readable FIT file"):
+    with pytest.raises(FitError, match=r"broken\.fit is not a readable FIT file"):
         convert(broken, out, EDGE)
     assert not out.exists()
 
 
 def test_convert_refuses_a_file_that_keeps_its_old_identity(tmp_path):
-    # FitEditor only rewrites manufacturers it knows; a Stages file passes through as it is.
+    # FitEditor only rewrites manufacturers it knows; a Stages file passes
+    # through as it is.
     stages = tmp_path / "stages.fit"
     stages.write_bytes(karoo_fit(manufacturer=Manufacturer.STAGES_CYCLING.value))
     out = tmp_path / "garmin.fit"
@@ -64,7 +73,8 @@ def test_convert_refuses_a_file_that_keeps_its_old_identity(tmp_path):
 
 def test_convert_reports_a_file_the_editor_chokes_on(original, tmp_path, monkeypatch):
     def explode(self, source, output):
-        raise RuntimeError("field too long")
+        msg = "field too long"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(fit.FitEditor, "edit_fit", explode)
     with pytest.raises(FitError, match="could not be rewritten: field too long"):
@@ -95,7 +105,9 @@ def test_check_rejects_a_truncated_file(original, tmp_path):
 
 
 def test_check_reports_decoder_errors(original, monkeypatch):
-    monkeypatch.setattr(fit.Decoder, "read", lambda self, **kw: ({}, ["bad record at 12"]))
+    monkeypatch.setattr(
+        fit.Decoder, "read", lambda self, **kw: ({}, ["bad record at 12"])
+    )
     with pytest.raises(FitError, match="cannot be decoded: bad record at 12"):
         fit.check(original, original, EDGE)
 
@@ -118,8 +130,14 @@ def test_additions_land_in_the_session_and_the_sport(original, tmp_path):
     convert(original, out, EDGE, INDOOR_SESSION)
     messages = fit._decode(out)
     [session] = messages["session_mesgs"]
-    assert (session["total_calories"], session["total_work"], session["sub_sport"]) == (650, 600000, "indoor_cycling")
-    assert messages["sport_mesgs"] == [{"sport": "cycling", "sub_sport": "indoor_cycling"}]
+    assert (session["total_calories"], session["total_work"], session["sub_sport"]) == (
+        650,
+        600000,
+        "indoor_cycling",
+    )
+    assert messages["sport_mesgs"] == [
+        {"sport": "cycling", "sub_sport": "indoor_cycling"}
+    ]
 
 
 def test_additions_change_nothing_else(original, tmp_path):
@@ -139,7 +157,8 @@ def test_only_the_additions_that_are_known_are_made(original, tmp_path):
     messages = fit._decode(out)
     [session] = messages["session_mesgs"]
     assert session["total_calories"] == 650
-    assert "total_work" not in session and "sub_sport" not in session
+    assert "total_work" not in session
+    assert "sub_sport" not in session
     assert messages["sport_mesgs"] == [{"sport": "cycling", "sub_sport": "generic"}]
 
 
@@ -160,15 +179,24 @@ def test_calories_the_device_counted_itself_are_kept(tmp_path):
     assert session["total_work"] == 600000
 
 
-def test_check_notices_a_session_that_is_not_the_original_plus_the_additions(original, tmp_path):
+def test_check_notices_a_session_that_is_not_the_original_plus_the_additions(
+    original, tmp_path
+):
     out = tmp_path / "garmin.fit"
     convert(original, out, EDGE, INDOOR_SESSION)
     with pytest.raises(FitError, match=r"changed the ride data \(session_mesgs\)"):
-        fit.check(original, out, EDGE, Additions(calories=651, work=600000, sub_sport="indoor_cycling"))
+        fit.check(
+            original,
+            out,
+            EDGE,
+            Additions(calories=651, work=600000, sub_sport="indoor_cycling"),
+        )
     with pytest.raises(FitError, match=r"changed the ride data \(session_mesgs\)"):
         fit.check(original, out, EDGE)
 
 
 def test_an_unknown_sub_sport_is_reported_not_guessed(original, tmp_path):
     with pytest.raises(FitError, match="could not be rewritten"):
-        convert(original, tmp_path / "garmin.fit", EDGE, Additions(sub_sport="unicycling"))
+        convert(
+            original, tmp_path / "garmin.fit", EDGE, Additions(sub_sport="unicycling")
+        )

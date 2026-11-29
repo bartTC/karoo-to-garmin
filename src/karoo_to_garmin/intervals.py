@@ -1,11 +1,10 @@
-"""A small intervals.icu client: the rides a Karoo recorded, and their original FIT files.
+"""
+A small intervals.icu client: the rides a Karoo recorded, and their FIT files.
 
 Only the four calls this tool needs are here. intervals.icu is the source
 because the Karoo already delivers every ride there, and because it keeps each
 file exactly as the device wrote it.
 """
-
-from __future__ import annotations
 
 import gzip
 from dataclasses import dataclass
@@ -38,8 +37,14 @@ INDOOR = "indoor_cycling"
 
 
 @dataclass(frozen=True)
-class Ride:
-    """One activity from intervals.icu, reduced to what the preview and the file names need.
+class Activity:
+    """
+    One activity from intervals.icu, reduced to what this tool reads of it.
+
+    The answer of the API is turned into these right where it arrives, so
+    nothing past the client handles its raw entries. Most activities here are
+    rides, but the list a period returns holds everything in it: the runs a
+    watch recorded just as well, which is why this is not called a ride.
 
     ``start`` is local time without a zone, as intervals.icu reports it in
     ``start_date_local``: the time the rider saw on the day, wherever that was.
@@ -47,9 +52,13 @@ class Ride:
     same list. ``start_utc`` is the same moment as Garmin Connect tells it, and
     is what an activity over there is matched by.
 
+    ``device`` and ``source`` say where the activity came from: the name of the
+    recording device as intervals.icu read it from the file, and the service
+    that delivered it.
+
     ``calories``, ``work`` and ``sub_sport`` are what intervals.icu knows about
-    the ride and the Karoo's file does not say. Each is None when intervals.icu
-    has nothing, e.g. no calories for a ride without power.
+    the activity and a Karoo's file does not say. Each is None when
+    intervals.icu has nothing, e.g. no calories for a ride without power.
     """
 
     id: str
@@ -58,14 +67,37 @@ class Ride:
     type: str
     distance: float  # metres
     moving_time: int  # seconds
+    device: str = ""  # e.g. "HAMMERHEAD Karoo"
+    source: str = ""  # e.g. "GARMIN_CONNECT"
     start_utc: datetime | None = None
     calories: int | None = None  # kcal
     work: int | None = None  # joules
     sub_sport: str | None = None  # name in the FIT profile, e.g. "gravel_cycling"
 
     @property
+    def from_karoo(self) -> bool:
+        """
+        Whether a Karoo recorded this, going by the device name in its file.
+
+        intervals.icu reports the device as e.g. "HAMMERHEAD Karoo", so the
+        check is for the word and not for the whole name.
+        """
+        return KAROO in self.device.lower()
+
+    @property
+    def from_garmin(self) -> bool:
+        """
+        Whether Garmin Connect delivered this to intervals.icu.
+
+        This is about the route the activity took, not about the device. A
+        Karoo ride that was uploaded to Garmin comes back with this source.
+        """
+        return self.source == GARMIN_CONNECT
+
+    @property
     def filename(self) -> str:
-        """The name both the original and the rewritten file are stored under.
+        """
+        The name both the original and the rewritten file are stored under.
 
         The date goes first so a directory listing is in riding order. The
         intervals.icu id makes the name unique, since two rides can start on
@@ -75,7 +107,8 @@ class Ride:
 
 
 class Client:
-    """intervals.icu API access for one athlete.
+    """
+    intervals.icu API access for one athlete.
 
     The API key is sent as HTTP Basic with the literal username ``API_KEY``.
     Athlete id ``0`` means "whoever the key belongs to", so the id only has to
@@ -93,6 +126,12 @@ class Client:
         timeout: float = 60.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        """
+        Set up the HTTP client with the key and a name for this tool.
+
+        No request is sent here. The client names itself in the User-Agent,
+        because without one every call is answered with HTTP 403.
+        """
         self.athlete_id = athlete_id
         self.http = httpx.Client(
             base_url=BASE,
@@ -104,21 +143,24 @@ class Client:
             transport=transport,
         )
 
-    def activities(self, oldest: date, newest: date) -> list[dict]:
-        """Every activity between the two dates (inclusive), as intervals.icu lists them.
-
-        The entries are returned raw. ``karoo_rides()`` and ``garmin_copies()``
-        both read this one list, so finding the rides and finding the copies
-        Garmin sent back costs a single request.
+    def activities(self, oldest: date, newest: date) -> list[Activity]:
         """
-        return self._send(
+        Every activity between the two dates (inclusive), in intervals.icu's order.
+
+        ``karoo_rides()`` and ``garmin_copies()`` both read this one list, so
+        finding the rides and finding the copies Garmin sent back costs a
+        single request.
+        """
+        listed = self._send(
             "GET",
             f"/athlete/{self.athlete_id}/activities",
             params={"oldest": oldest.isoformat(), "newest": newest.isoformat()},
         ).json()
+        return [_activity(entry) for entry in listed]
 
     def original_file(self, activity_id: str) -> bytes:
-        """The FIT file exactly as the Karoo sent it to intervals.icu.
+        """
+        The FIT file exactly as the Karoo sent it to intervals.icu.
 
         The stored original is fetched, not a file intervals.icu would build
         from its own processed data, so Garmin Connect gets what the device
@@ -130,7 +172,8 @@ class Client:
         return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
 
     def garmin_delivers_rides(self) -> bool:
-        """Whether this account takes rides from Garmin Connect, so that an upload comes back as a copy.
+        """
+        Whether this account takes rides from Garmin Connect, so uploads come back.
 
         intervals.icu keeps the answer in the athlete's settings: whether
         activities are synced from Garmin at all, and optionally a list of the
@@ -145,19 +188,24 @@ class Client:
         if not athlete.get("icu_garmin_sync_activities"):
             return False
         types = athlete.get("garmin_sync_activity_types")
-        # No list means every type. Otherwise any cycling type counts: Ride, GravelRide, VirtualRide, …
+        # No list means every type. Otherwise any cycling type counts: Ride,
+        # GravelRide, VirtualRide and so on.
         return types is None or any("Ride" in activity_type for activity_type in types)
 
     def delete_activity(self, activity_id: str) -> None:
-        """Delete one activity from intervals.icu for good.
+        """
+        Delete one activity from intervals.icu for good.
 
         There is no undo. The only caller passes ids that ``garmin_copies()``
         picked, which is where the decision what may be deleted is made.
         """
         self._send("DELETE", f"/activity/{activity_id}")
 
-    def _send(self, method: str, path: str, **kw) -> httpx.Response:
-        """Send one request and turn every failure into an ``IntervalsError``.
+    def _send(
+        self, method: str, path: str, params: dict[str, str] | None = None
+    ) -> httpx.Response:
+        """
+        Send one request and turn every failure into an ``IntervalsError``.
 
         A rejected key (401, 403) becomes ``IntervalsAuthError``. Any other
         error status becomes an ``IntervalsError`` with the start of the answer
@@ -165,39 +213,52 @@ class Client:
         status code. Callers therefore only ever see a usable response.
         """
         try:
-            resp = self.http.request(method, path, **kw)
+            resp = self.http.request(method, path, params=params)
         except httpx.HTTPError as exc:
-            raise IntervalsError(f"Could not reach intervals.icu: {exc}") from exc
+            msg = f"Could not reach intervals.icu: {exc}"
+            raise IntervalsError(msg) from exc
         if resp.status_code in (401, 403):
-            raise IntervalsAuthError(
-                f"intervals.icu rejected the credentials (HTTP {resp.status_code}).", resp.status_code
-            )
+            msg = f"intervals.icu rejected the credentials (HTTP {resp.status_code})."
+            raise IntervalsAuthError(msg, resp.status_code)
         if resp.is_error:
-            raise IntervalsError(f"HTTP {resp.status_code} on {method} {path}: {resp.text[:300]}", resp.status_code)
+            msg = f"HTTP {resp.status_code} on {method} {path}: {resp.text[:300]}"
+            raise IntervalsError(msg, resp.status_code)
         return resp
 
 
-def _ride(activity: dict) -> Ride:
-    """One entry of the activity list as a ``Ride``, with blanks for what intervals.icu left out."""
-    start_utc = activity.get("start_date")
-    return Ride(
-        id=activity["id"],
-        start=datetime.fromisoformat(activity["start_date_local"]),
-        name=activity.get("name") or "",
-        type=activity.get("type") or "",
-        distance=activity.get("distance") or 0.0,
-        moving_time=activity.get("moving_time") or 0,
-        start_utc=datetime.fromisoformat(start_utc).astimezone(UTC) if start_utc else None,
-        calories=activity.get("calories") or None,
-        work=activity.get("icu_joules") or None,
+def _activity(entry: dict) -> Activity:
+    """
+    One entry of intervals.icu's activity list as an ``Activity``, blanks filled in.
+
+    Only the id and the local start are taken for granted. Every other field
+    may be missing or null in the answer and becomes an empty value here. A
+    zero for calories or work counts as unknown, since no ride has none.
+    """
+    start_utc = entry.get("start_date")
+    return Activity(
+        id=entry["id"],
+        start=datetime.fromisoformat(entry["start_date_local"]),
+        name=entry.get("name") or "",
+        type=entry.get("type") or "",
+        distance=entry.get("distance") or 0.0,
+        moving_time=entry.get("moving_time") or 0,
+        device=entry.get("device_name") or "",
+        source=entry.get("source") or "",
+        start_utc=datetime.fromisoformat(start_utc).astimezone(UTC)
+        if start_utc
+        else None,
+        calories=entry.get("calories") or None,
+        work=entry.get("icu_joules") or None,
         # The activity type is the rider's own word for the ride and wins.
         # Failing that, a session on the trainer is at least known to be indoors.
-        sub_sport=SUB_SPORTS.get(activity.get("type")) or (INDOOR if activity.get("trainer") else None),
+        sub_sport=SUB_SPORTS.get(entry.get("type"))
+        or (INDOOR if entry.get("trainer") else None),
     )
 
 
-def karoo_rides(activities: list[dict]) -> list[Ride]:
-    """The activities a Karoo recorded, oldest first.
+def karoo_rides(activities: list[Activity]) -> list[Activity]:
+    """
+    Return the activities a Karoo recorded, oldest first.
 
     A Karoo ride is recognised by the device name intervals.icu read from its
     file. Activities from Garmin devices are left out on purpose: they reached
@@ -208,12 +269,12 @@ def karoo_rides(activities: list[dict]) -> list[Ride]:
     The order matters to the caller, which uploads the rides in the order they
     were ridden.
     """
-    rides = [_ride(a) for a in activities if KAROO in (a.get("device_name") or "").lower()]
-    return sorted(rides, key=lambda r: r.start)
+    return sorted((a for a in activities if a.from_karoo), key=lambda a: a.start)
 
 
-def garmin_copies(activities: list[dict]) -> list[Ride]:
-    """The copies of Karoo rides that Garmin Connect sent back to intervals.icu.
+def garmin_copies(activities: list[Activity]) -> list[Activity]:
+    """
+    The copies of Karoo rides that Garmin Connect sent back to intervals.icu.
 
     Garmin passes every new activity on to the services connected to the
     account, intervals.icu among them, within seconds. A Karoo ride uploaded
@@ -232,6 +293,6 @@ def garmin_copies(activities: list[dict]) -> list[Ride]:
     so a copy is also found when Garmin delivers it hours late, when the
     record of uploads was lost, or when the ride was put on Garmin by hand.
     """
-    starts = {ride.start for ride in karoo_rides(activities)}
-    copies = [_ride(a) for a in activities if a.get("source") == GARMIN_CONNECT]
-    return sorted((c for c in copies if c.start in starts), key=lambda r: r.start)
+    starts = {ride.start for ride in activities if ride.from_karoo}
+    copies = (a for a in activities if a.from_garmin and a.start in starts)
+    return sorted(copies, key=lambda a: a.start)

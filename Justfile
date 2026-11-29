@@ -23,6 +23,10 @@ cleanup *ARGS:
 test *ARGS:
     uv run pytest {{ARGS}}
 
+# Lint with ruff
+lint:
+    uv run ruff check src tests
+
 # Coverage as a browsable HTML report
 coverage:
     uv run pytest --cov-report=html

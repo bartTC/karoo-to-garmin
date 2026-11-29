@@ -72,7 +72,8 @@ on Garmin Connect already and is never touched.
 ## Setup
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems).
-`uv` installs Python and the dependencies on the first run.
+`uv` installs the dependencies and Python 3.15, which this needs, on the first
+run.
 
 Copy `.env.example` to `.env` and fill in what you want to keep in a file.
 Only `GARMIN_UNIT_ID` has to be there. The API key and the Garmin login are
@@ -278,6 +279,7 @@ does not ask for a one-time code.
 ```
 just test         # run the suite with coverage
 just coverage     # the same, as a browsable HTML report
+just lint         # ruff, with every rule switched on
 ```
 
 The tests never reach intervals.icu or Garmin Connect; both are replaced by

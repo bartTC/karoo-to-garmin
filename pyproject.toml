@@ -3,7 +3,7 @@ name = "karoo-to-garmin"
 version = "0.1.0"
 description = "Upload Hammerhead Karoo rides from intervals.icu to Garmin Connect as if a Garmin Edge had recorded them"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.15"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Martin Mahner" }]
@@ -13,6 +13,7 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: End Users/Desktop",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Utilities",
 ]
 dependencies = [
@@ -48,6 +49,7 @@ exclude = [".env", ".env.*", "dist/", ".claude/", "fit/"]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "ruff>=0.16",
 ]
 
 [tool.pytest.ini_options]
@@ -60,4 +62,44 @@ exclude_lines = [
     "pragma: no cover",
     "if __name__ == .__main__.:",
     "if TYPE_CHECKING:",
+]
+
+[tool.ruff]
+target-version = "py315"  # keep in sync with requires-python
+lint.select = ["ALL"]
+lint.ignore = [
+    # Valid exclusions.
+    "COM812", # Conflicts with ruff format
+    "E501", # Line too long (>88)
+    "D203", # incorrect-blank-line-before-class (conflicts with D211)
+    "D212", # the summary starts on the line after the quotes (conflicts with D213)
+    "D401", # a summary may name what a function gives back; it need not be a command
+    "ERA001", # Found commented-out code
+    "FBT", # Flake Boolean Trap (don't use arg=True in functions)
+    "CPY001", # the license is in LICENSE, no header in every file
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.pylint]
+max-branches = 15
+
+[tool.ruff.lint.extend-per-file-ignores]
+"tests/test_*.py" = [
+    "S101", # Use of `assert` detected
+    "D", # Tests don't need docstrings on every class/method
+    "ANN", # Fake objects and inline helpers don't need full type annotations
+    "SLF001", # Tests routinely reach into implementation internals
+    "PLR2004", # the expected value belongs next to the assertion, not in a constant
+    "ARG001", "ARG005", # stand-ins take the arguments of what they replace
+    "DTZ001", # a ride's start is the rider's local time, without a zone, by design
+    "PLR0913", # the run fixture takes each of its switches as a keyword
+]
+"tests/conftest.py" = ["D", "ANN"]
+"tests/__init__.py" = ["D104"]
+"tests/helpers.py" = [
+    "S101", # the fakes assert what they are asked to do
+    "PLR2004", # HTTP status codes are what the fakes answer with
+    "PLR0913", # the fakes take each of their switches as a keyword
 ]

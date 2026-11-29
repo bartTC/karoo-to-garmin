@@ -54,3 +54,4 @@ contain.
   current device and what intervals.icu says about the ride.
 - `just run`, `just check`, `just replace` and `just cleanup` start it
   through `uv`, which installs what is needed on first use.
+- Python 3.15 is required.
