@@ -1,5 +1,5 @@
 import gzip
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
@@ -23,7 +23,10 @@ def test_only_karoo_rides_come_back_oldest_first():
     )
     rides = karoo_rides(site.client().activities(*SEPTEMBER))
     assert [r.id for r in rides] == ["i1", "i3"]
-    assert rides[0] == Ride("i1", datetime(2026, 9, 2, 17, 10, 7), "Ride i1", "Ride", 42000.0, 7200)
+    assert rides[0] == Ride(
+        "i1", datetime(2026, 9, 2, 17, 10, 7), "Ride i1", "Ride", 42000.0, 7200,
+        start_utc=datetime(2026, 9, 2, 17, 10, 7, tzinfo=UTC), calories=650, work=600000,
+    )  # fmt: skip
 
 
 def test_request_names_the_athlete_the_dates_and_the_key():
@@ -37,9 +40,45 @@ def test_request_names_the_athlete_the_dates_and_the_key():
 
 
 def test_missing_fields_do_not_break_a_ride():
-    site = FakeIntervals([activity("i1", "2026-09-02T17:10:07", name=None, distance=None, moving_time=None)])
-    [ride] = karoo_rides(site.client().activities(*SEPTEMBER))
+    bare = activity("i1", "2026-09-02T17:10:07", name=None, distance=None, moving_time=None, calories=None)
+    del bare["start_date"], bare["icu_joules"], bare["trainer"]
+    [ride] = karoo_rides(FakeIntervals([bare]).client().activities(*SEPTEMBER))
     assert (ride.name, ride.distance, ride.moving_time) == ("", 0.0, 0)
+    assert (ride.start_utc, ride.calories, ride.work, ride.sub_sport) == (None, None, None, None)
+
+
+def test_start_utc_is_the_same_moment_whatever_the_local_clock_says():
+    # A ride in Berlin in summer: 10:15 on the wall, 08:15 in UTC.
+    ride = activity("i1", "2026-09-02T10:15:54", start_date="2026-09-02T08:15:54Z")
+    [found] = karoo_rides([ride])
+    assert found.start == datetime(2026, 9, 2, 10, 15, 54)
+    assert found.start_utc == datetime(2026, 9, 2, 8, 15, 54, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("fields", "sub_sport"),
+    [
+        ({"type": "Ride"}, None),
+        ({"type": "GravelRide"}, "gravel_cycling"),
+        ({"type": "MountainBikeRide"}, "mountain"),
+        ({"type": "Ride", "trainer": True}, "indoor_cycling"),
+        ({"type": "Ride", "trainer": False}, None),
+        # What the rider called it beats the trainer flag.
+        ({"type": "VirtualRide", "trainer": True}, "virtual_activity"),
+    ],
+)
+def test_sub_sport_follows_the_activity_type_and_the_trainer_flag(fields, sub_sport):
+    [ride] = karoo_rides([activity("i1", "2026-09-02T17:10:07", **fields)])
+    assert ride.sub_sport == sub_sport
+
+
+def test_every_sub_sport_is_one_the_fit_profile_knows():
+    from fit_file_faker.vendor.fit_tool.profile.profile_type import SubSport
+
+    from karoo_to_garmin.intervals import INDOOR, SUB_SPORTS
+
+    for name in [*SUB_SPORTS.values(), INDOOR]:
+        assert SubSport[name.upper()]
 
 
 def test_filename_sorts_by_date_and_keeps_the_id():

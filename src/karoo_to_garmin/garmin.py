@@ -6,8 +6,10 @@ Garmin's own mobile app, which works until Garmin changes it.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import garminconnect
@@ -21,6 +23,9 @@ from .errors import GarminAuthError, GarminError, GarminRateLimitError
 
 UPLOADED = "uploaded"
 DUPLICATE = "duplicate"
+
+# How far Garmin's start of an activity may lie from the start intervals.icu reports.
+START_SLACK = timedelta(seconds=5)
 
 
 @dataclass(frozen=True)
@@ -36,11 +41,19 @@ class Upload:
     activity_id: int | None = None  # Garmin's id, when it answers with one
 
 
+@dataclass(frozen=True)
+class Uploaded:
+    """An activity that is on Garmin Connect: its id there, and when it started."""
+
+    id: int
+    start: datetime  # UTC
+
+
 class GarminConnect:
     """One Garmin Connect account, logged in through tokens saved in ``token_dir``.
 
-    This wraps python-garminconnect so the rest of the package deals with two
-    calls and with this package's own exceptions. ``api`` is the constructor of
+    This wraps python-garminconnect so the rest of the package deals with a
+    handful of calls and with this package's own exceptions. ``api`` is the constructor of
     the underlying client. The tests pass a stand-in there, so no test ever
     talks to Garmin.
     """
@@ -94,10 +107,9 @@ class GarminConnect:
         to keep the ride from coming back to intervals.icu, and Garmin passed
         it on all the same, so the plain upload stays.
         """
-        if self._garmin is None:
-            raise GarminError("Not logged in to Garmin Connect.")
+        garmin = self._session()
         try:
-            result = self._garmin.upload_activity(str(path))
+            result = garmin.upload_activity(str(path))
         except GarminConnectTooManyRequestsError as exc:
             raise GarminRateLimitError(f"Garmin Connect is rate limiting uploads: {exc}") from exc
         except GarminConnectAuthenticationError as exc:
@@ -112,6 +124,42 @@ class GarminConnect:
                 raise GarminAuthError(f"Garmin Connect rejected the login during the upload: {exc}") from exc
             raise GarminError(f"Garmin Connect refused {path.name}: {exc}") from exc
         return Upload(UPLOADED, _activity_id(result))
+
+    def uploads(self, since: date, until: date, unit_id: int) -> list[Uploaded]:
+        """The activities in the period that Garmin Connect attributes to the device with ``unit_id``.
+
+        These are the candidates for ``find_upload()``: everything this tool
+        can have put there, plus whatever the real device recorded itself in
+        those days. Activities from other devices are left out here already,
+        so nothing recorded on a watch can ever be picked for deletion.
+
+        The period is widened by a day on both sides. Garmin files an activity
+        under its local date, which near midnight is not the date the ride has
+        in intervals.icu.
+        """
+        day = timedelta(days=1)
+        with _translated("Could not read the activities from Garmin Connect"):
+            listed = self._session().get_activities_by_date((since - day).isoformat(), (until + day).isoformat())
+        return [
+            Uploaded(id=a["activityId"], start=datetime.fromisoformat(a["startTimeGMT"]).replace(tzinfo=UTC))
+            for a in listed
+            if a.get("deviceId") == unit_id
+        ]
+
+    def delete(self, activity_id: int) -> None:
+        """Delete one activity from Garmin Connect for good.
+
+        Garmin has no bin to bring it back from, and whatever was edited on
+        the activity over there, such as its name, notes or gear, goes with it.
+        """
+        with _translated(f"Garmin Connect did not delete activity {activity_id}"):
+            self._session().delete_activity(str(activity_id))
+
+    def _session(self) -> garminconnect.Garmin:
+        """The logged-in client, or ``GarminError`` when ``login()`` has not been called yet."""
+        if self._garmin is None:
+            raise GarminError("Not logged in to Garmin Connect.")
+        return self._garmin
 
     def _connect(self, email: str | None, password: str | None, mfa_code: Callable[[], str]) -> garminconnect.Garmin:
         """Run one login attempt and translate its failures into this package's exceptions.
@@ -134,6 +182,40 @@ class GarminConnect:
         except GarminConnectConnectionError as exc:
             raise GarminError(f"Could not reach Garmin Connect: {exc}") from exc
         return garmin
+
+
+def find_upload(uploads: list[Uploaded], start: datetime) -> Uploaded | None:
+    """The activity among ``uploads`` that is the ride which started at ``start``, or None.
+
+    Garmin dates an activity by the start the file's session gives, which on a
+    Karoo lies a second or two before the first recorded point, the moment
+    intervals.icu goes by. So the two are compared with a few seconds of
+    slack, not for equality.
+
+    Two candidates that close together cannot be told apart, e.g. when the
+    real device recorded the same ride alongside the Karoo. Guessing could
+    delete the wrong one, so that raises ``GarminError`` and nothing is picked.
+    """
+    near = [upload for upload in uploads if abs(upload.start - start) <= START_SLACK]
+    if len(near) > 1:
+        raise GarminError(
+            f"Garmin Connect has {len(near)} activities from this device starting around {start:%Y-%m-%d %H:%M:%S} UTC. "
+            "Delete the one to replace by hand, then run again."
+        )
+    return near[0] if near else None
+
+
+@contextmanager
+def _translated(what: str) -> Iterator[None]:
+    """Turn python-garminconnect's errors inside the block into this package's, led by ``what``."""
+    try:
+        yield
+    except GarminConnectTooManyRequestsError as exc:
+        raise GarminRateLimitError(f"{what}: Garmin Connect is rate limiting requests ({exc}).") from exc
+    except GarminConnectAuthenticationError as exc:
+        raise GarminAuthError(f"{what}: the login is no longer accepted ({exc}).") from exc
+    except GarminConnectConnectionError as exc:
+        raise GarminError(f"{what}: {exc}") from exc
 
 
 def _activity_id(result: object) -> int | None:

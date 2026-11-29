@@ -7,13 +7,16 @@ have to belong together. Everything else in the file stays as the Karoo wrote it
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 from fit_file_faker.fit_editor import FitEditor
 from fit_file_faker.vendor.fit_tool.fit_file import FitFile
-from fit_file_faker.vendor.fit_tool.profile.profile_type import GarminProduct
+from fit_file_faker.vendor.fit_tool.profile.messages.session_message import SessionMessage
+from fit_file_faker.vendor.fit_tool.profile.messages.sport_message import SportMessage
+from fit_file_faker.vendor.fit_tool.profile.profile_type import GarminProduct, SubSport
 from garmin_fit_sdk import Decoder, Stream
 
 from .errors import FitError
@@ -21,7 +24,9 @@ from .errors import FitError
 GARMIN = 1  # FIT manufacturer id
 
 # The messages that carry the ride itself. They must survive the rewrite untouched.
-RIDE_DATA = ("record_mesgs", "lap_mesgs", "session_mesgs")
+RIDE_DATA = ("record_mesgs", "lap_mesgs")
+
+GENERIC = SubSport.GENERIC.value
 
 # Products newer than the FIT profile that fit-file-faker ships.
 NEWER_PRODUCTS = {4440: "Edge 1050"}
@@ -58,8 +63,32 @@ class Device:
             return f"product {self.product}"
 
 
-def convert(original: Path, output: Path, device: Device) -> None:
+@dataclass(frozen=True)
+class Additions:
+    """What a Karoo leaves out of its file and Garmin Connect does not work out by itself.
+
+    An Edge writes the calories, the work done and the kind of cycling into the
+    session of its files, and Garmin Connect shows what it finds there. The
+    Karoo writes none of the three, so a rewritten ride would arrive without
+    calories and as plain "cycling". The values come from intervals.icu, which
+    computed them from the same file; each one that is None is left out.
+    """
+
+    calories: int | None = None  # kcal
+    work: int | None = None  # joules
+    sub_sport: str | None = None  # name in the FIT profile, e.g. "indoor_cycling"
+
+    def for_session(self) -> dict:
+        """The additions as they read in a decoded session, without the ones that are not set."""
+        named = {"total_calories": self.calories, "total_work": self.work, "sub_sport": self.sub_sport}
+        return {name: value for name, value in named.items() if value is not None}
+
+
+def convert(original: Path, output: Path, device: Device, additions: Additions = Additions()) -> None:
     """Write a copy of ``original`` to ``output`` that names ``device`` as its recorder.
+
+    The copy also gets the ``additions``, where the original has nothing in
+    their place. A value the recording device wrote itself is never replaced.
 
     The copy is first written next to ``output`` under a ``.part`` name and only
     moved into place once it has passed ``check()``. A file found at ``output``
@@ -88,26 +117,66 @@ def convert(original: Path, output: Path, device: Device) -> None:
     draft = output.with_name(output.name + ".part")
     try:
         try:
+            _add(source, additions)
             written = editor.edit_fit(source, output=draft)
         except Exception as exc:  # a file shaped unlike the ones FitEditor was written for
             raise FitError(f"{original.name} could not be rewritten: {exc}") from exc
         if written is None:
             raise FitError(f"{original.name} could not be rewritten.")
-        check(original, draft, device)
+        check(original, draft, device, additions)
         draft.replace(output)
     finally:
         draft.unlink(missing_ok=True)
 
 
-def check(original: Path, converted: Path, device: Device) -> None:
-    """Raise FitError unless ``converted`` is ``original`` with only the device swapped.
+def _add(source: FitFile, additions: Additions) -> None:
+    """Put the additions into the session, and the sub sport into the sport message as well.
 
-    Two things are verified. The file id has to name exactly the manufacturer,
-    product and unit id that were asked for, because FitEditor silently leaves
-    files from manufacturers it does not know as they are, and such a file
-    would upload fine but count for nothing. And the records, laps and session
+    fit_tool ties a parsed message to the field list of the file it came from,
+    and a field that list does not have cannot be set. So the two messages are
+    built anew with every value they had, and the new values are set on those.
+    """
+    wanted = additions.for_session()
+    if not wanted:
+        return
+    sub_sport = SubSport[additions.sub_sport.upper()].value if additions.sub_sport else None
+    for record in source.records:
+        if not isinstance(record.message, SessionMessage | SportMessage):
+            continue
+        message = record.message = _rebuilt(record.message)
+        if isinstance(message, SessionMessage):
+            if additions.calories is not None and message.total_calories is None:
+                message.total_calories = additions.calories
+            if additions.work is not None and message.total_work is None:
+                message.total_work = additions.work
+        # "Generic" is the Karoo's way of saying nothing, so it counts as empty.
+        if sub_sport is not None and message.sub_sport in (None, GENERIC):
+            message.sub_sport = sub_sport
+
+
+def _rebuilt(message):
+    """A fresh message of the same kind with the same values, free to take fields the original lacked."""
+    fresh = type(message)()
+    fresh.developer_fields = deepcopy(message.developer_fields)
+    for field in message.fields:
+        if not field.encoded_values or all(value is None for value in field.encoded_values):
+            continue
+        target = fresh.get_field(field.field_id)
+        for index, value in enumerate(field.encoded_values):
+            target.set_encoded_value(index, value, check_validity=False)
+    return fresh
+
+
+def check(original: Path, converted: Path, device: Device, additions: Additions = Additions()) -> None:
+    """Raise FitError unless ``converted`` is ``original`` with the device swapped and the additions made.
+
+    Three things are verified. The file id has to name exactly the
+    manufacturer, product and unit id that were asked for, because FitEditor
+    silently leaves files from manufacturers it does not know as they are, and
+    such a file would upload fine but count for nothing. The records and laps
     have to be equal to the original's, message for message, since they are
-    the ride.
+    the ride. And the session has to be the original's plus the additions and
+    nothing else, so that rebuilding it cannot have dropped or bent a value.
 
     The messages that say who recorded the ride are expected to differ and
     are not compared.
@@ -125,6 +194,12 @@ def check(original: Path, converted: Path, device: Device) -> None:
     for kind in RIDE_DATA:
         if before.get(kind) != after.get(kind):
             raise FitError(f"{original.name}: the rewrite changed the ride data ({kind}).")
+
+    session = (before.get("session_mesgs") or [{}])[0]
+    # An addition only lands where the original said nothing, or said "generic".
+    added = {k: v for k, v in additions.for_session().items() if session.get(k) in (None, "generic")}
+    if (after.get("session_mesgs") or [{}])[0] != {**session, **added}:
+        raise FitError(f"{original.name}: the rewrite changed the ride data (session_mesgs).")
 
 
 def _decode(path: Path) -> dict:

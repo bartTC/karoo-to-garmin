@@ -41,5 +41,16 @@ contain.
 - No waiting for copies that cannot come: a run reads from intervals.icu
   whether the account takes activities from Garmin Connect, and which types,
   and skips the wait when no ride would be sent back.
-- `just run`, `just check` and `just cleanup` start it through `uv`, which
-  installs what is needed on first use.
+- The copy gets what a Karoo leaves out of its files and Garmin Connect does
+  not work out: the calories and the work intervals.icu has for the ride, and
+  the kind of cycling, taken from the activity type in intervals.icu (gravel,
+  mountain bike, …) or its trainer flag (indoor). A value the file already
+  has is kept.
+- `--replace` (`just replace`) uploads the rides of a period again. The
+  version on Garmin Connect is deleted first; it is found among the activities
+  of the configured device by its start time, and the run stops when that is
+  not unambiguous.
+- The copy for Garmin is made anew on every run, so it always carries the
+  current device and what intervals.icu says about the ride.
+- `just run`, `just check`, `just replace` and `just cleanup` start it
+  through `uv`, which installs what is needed on first use.

@@ -14,7 +14,16 @@ from fit_file_faker.vendor.fit_tool.profile.messages.file_id_message import File
 from fit_file_faker.vendor.fit_tool.profile.messages.lap_message import LapMessage
 from fit_file_faker.vendor.fit_tool.profile.messages.record_message import RecordMessage
 from fit_file_faker.vendor.fit_tool.profile.messages.session_message import SessionMessage
-from fit_file_faker.vendor.fit_tool.profile.profile_type import Event, EventType, FileType, Manufacturer, Sport
+from fit_file_faker.vendor.fit_tool.profile.messages.sport_message import SportMessage
+from fit_file_faker.vendor.fit_tool.profile.profile_type import (
+    Event,
+    EventType,
+    FileType,
+    Manufacturer,
+    Sport,
+    SubSport,
+)
+from garmin_fit_sdk import Decoder, Stream
 from garminconnect import (
     GarminConnectAuthenticationError,
     GarminConnectConnectionError,
@@ -29,9 +38,18 @@ KAROO_SERIAL = 261000001
 START = datetime(2026, 10, 3, 9, 30, 0, tzinfo=UTC)
 
 
-def karoo_fit(seconds: int = 30, manufacturer: int = Manufacturer.HAMMERHEAD.value) -> bytes:
-    """A small ride the way a Karoo writes it: itself as file creator and as device 0."""
-    start = int(START.timestamp() * 1000)
+def karoo_fit(
+    seconds: int = 30,
+    manufacturer: int = Manufacturer.HAMMERHEAD.value,
+    start: datetime = START,
+    calories: int | None = None,
+) -> bytes:
+    """A small ride the way a Karoo writes it: itself as file creator and as device 0.
+
+    As on the real thing the session starts a second before the first recorded
+    point, there are no calories and no work in it, and the sport is plain cycling.
+    """
+    start = int(start.timestamp() * 1000)
     end = start + seconds * 1000
     builder = FitFileBuilder(auto_define=True, min_string_size=50)
 
@@ -80,12 +98,19 @@ def karoo_fit(seconds: int = 30, manufacturer: int = Manufacturer.HAMMERHEAD.val
 
     session = SessionMessage()
     session.timestamp = end
-    session.start_time = start
+    session.start_time = start - 1000
     session.sport = Sport.CYCLING
     session.total_elapsed_time = seconds
     session.total_timer_time = seconds
     session.total_distance = seconds * 8.0
+    if calories is not None:
+        session.total_calories = calories  # a device that does count them
     builder.add(session)
+
+    sport = SportMessage()
+    sport.sport = Sport.CYCLING
+    sport.sub_sport = SubSport.GENERIC
+    builder.add(sport)
 
     activity = ActivityMessage()
     activity.timestamp = end
@@ -101,6 +126,11 @@ def activity(activity_id: str, start: str, device: str = "HAMMERHEAD Karoo", **e
     return {
         "id": activity_id,
         "start_date_local": start,
+        # The tests ride in UTC, so both clocks agree.
+        "start_date": f"{start}Z",
+        "calories": 650,
+        "icu_joules": 600000,
+        "trainer": None,
         "name": f"Ride {activity_id}",
         "type": "Ride",
         "distance": 42000.0,
@@ -132,12 +162,12 @@ class FakeIntervals:
 
     def __init__(self, activities: list[dict], fit: bytes | None = None, status: int = 200, late: bool = False) -> None:
         self.activities = list(activities)
+        self.fixed_fit = fit
         # The sync from Garmin Connect is switched on, for every activity type.
         self.athlete = {"icu_garmin_sync_activities": True, "garmin_sync_activity_types": None}
         self.late = late
         self.on_the_way: list[dict] = []
         self.deleted: list[str] = []
-        self.fit = fit if fit is not None else karoo_fit()
         self.status = status
         self.requests: list[httpx.Request] = []
 
@@ -151,13 +181,22 @@ class FakeIntervals:
             self.activities = [a for a in self.activities if a["id"] != activity_id]
             return httpx.Response(200, json={})
         if request.url.path.endswith("/activities"):
-            return httpx.Response(200, json=self.activities)
+            oldest, newest = request.url.params["oldest"], request.url.params["newest"]
+            in_period = [a for a in self.activities if oldest <= a["start_date_local"][:10] <= newest]
+            return httpx.Response(200, json=in_period)
         if "/athlete/" in request.url.path:
             return httpx.Response(200, json=self.athlete)
-        return httpx.Response(200, content=self.fit)
+        return httpx.Response(200, content=self.fit_of(request.url.path.split("/")[-2]))
 
     def client(self, api_key: str = "testkey", athlete_id: str = "0") -> Client:
         return Client(api_key, athlete_id, transport=httpx.MockTransport(self.handler))
+
+    def fit_of(self, activity_id: str) -> bytes:
+        """The file of one activity: the fixed one if the test gave one, else a ride starting when the activity does."""
+        if self.fixed_fit is not None:
+            return self.fixed_fit
+        starts = {a["id"]: a["start_date"] for a in self.activities}
+        return karoo_fit(start=datetime.fromisoformat(starts[activity_id])) if activity_id in starts else karoo_fit()
 
     def receive_copy(self, filename: str) -> None:
         """Garmin Connect passing on the ride it was just given, named by the uploaded file."""
@@ -182,7 +221,7 @@ class Response:
 
 
 class FakeGarmin:
-    """A Garmin Connect account that records logins and uploads instead of doing them.
+    """A Garmin Connect account that reads what it is sent, like the real one, without being it.
 
     ``tokens`` says what a login from the token directory does: "valid", "expired"
     or "none". ``uploads`` maps a file name to the HTTP status Garmin answers it
@@ -191,6 +230,10 @@ class FakeGarmin:
     ``result`` replaces Garmin's usual answer to an upload. ``sends_back_to`` is
     the intervals.icu that receives a copy of every new activity, the way a
     connected account does.
+
+    ``on_garmin`` is the account's activity list. An upload adds to it what
+    Garmin would read from the file: start, device and calories. A second
+    upload of a ride that is still there is refused with 409.
     """
 
     def __init__(
@@ -210,6 +253,9 @@ class FakeGarmin:
         self.uploaded: list[str] = []
         self.mfa_codes: list[str] = []
         self.wants_mfa = False
+        self.on_garmin: list[dict] = []
+        self.deleted: list[int] = []
+        self.fail_delete = False
 
     def api(self, email=None, password=None, prompt_mfa=None):
         """Stands in for the garminconnect.Garmin constructor."""
@@ -233,6 +279,9 @@ class FakeGarmin:
         """Answers the way the library does: Garmin's reply already parsed, or an error with the response."""
         name = Path(path).name
         status = self.upload_status.get(name, 201)
+        entry = self._read(path)
+        if status == 201 and entry and any(self._same(entry, other) for other in self.on_garmin):
+            status = 409
         if status == 427:
             raise GarminConnectTooManyRequestsError("slow down")
         if status == 498:
@@ -242,8 +291,40 @@ class FakeGarmin:
             error.response = Response(status)
             raise error
         self.uploaded.append(name)
+        if entry:
+            self.on_garmin.append({**entry, "activityId": 1000 + len(self.uploaded)})
         if self.sends_back_to:
             self.sends_back_to.receive_copy(name)
         if self.result is not None:
             return self.result
         return {"detailedImportResult": {"successes": [{"internalId": 1000 + len(self.uploaded)}]}}
+
+    def get_activities_by_date(self, startdate: str, enddate: str) -> list[dict]:
+        self.listed = (startdate, enddate)
+        return list(self.on_garmin)
+
+    def delete_activity(self, activity_id: str) -> None:
+        if self.fail_delete:
+            error = GarminConnectConnectionError("API Error 500")
+            error.response = Response(500)
+            raise error
+        self.deleted.append(int(activity_id))
+        self.on_garmin = [a for a in self.on_garmin if a["activityId"] != int(activity_id)]
+
+    @staticmethod
+    def _read(path: str) -> dict | None:
+        """What Garmin takes from a file for its activity list, or None for a file that does not exist."""
+        if not Path(path).exists():
+            return None
+        messages, _ = Decoder(Stream.from_file(path)).read(merge_heart_rates=False)
+        session = messages["session_mesgs"][0]
+        return {
+            "startTimeGMT": f"{session['start_time']:%Y-%m-%d %H:%M:%S}",
+            "deviceId": messages["file_id_mesgs"][0]["serial_number"],
+            "calories": session.get("total_calories"),
+            "subSport": session.get("sub_sport"),
+        }
+
+    @staticmethod
+    def _same(one: dict, other: dict) -> bool:
+        return (one["startTimeGMT"], one["deviceId"]) == (other["startTimeGMT"], other["deviceId"])

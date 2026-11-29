@@ -4,7 +4,7 @@ from helpers import EDGE, KAROO_SERIAL, karoo_fit
 
 from karoo_to_garmin import fit
 from karoo_to_garmin.errors import FitError
-from karoo_to_garmin.fit import Device, convert
+from karoo_to_garmin.fit import Additions, Device, convert
 
 
 @pytest.fixture
@@ -106,3 +106,69 @@ def test_check_reports_decoder_errors(original, monkeypatch):
 )
 def test_device_name(product, name):
     assert Device(product=product, unit_id=1).name == name
+
+
+# --- What the Karoo leaves out -------------------------------------------------
+
+INDOOR_SESSION = Additions(calories=650, work=600000, sub_sport="indoor_cycling")
+
+
+def test_additions_land_in_the_session_and_the_sport(original, tmp_path):
+    out = tmp_path / "garmin.fit"
+    convert(original, out, EDGE, INDOOR_SESSION)
+    messages = fit._decode(out)
+    [session] = messages["session_mesgs"]
+    assert (session["total_calories"], session["total_work"], session["sub_sport"]) == (650, 600000, "indoor_cycling")
+    assert messages["sport_mesgs"] == [{"sport": "cycling", "sub_sport": "indoor_cycling"}]
+
+
+def test_additions_change_nothing_else(original, tmp_path):
+    out = tmp_path / "garmin.fit"
+    convert(original, out, EDGE, INDOOR_SESSION)
+    before, after = fit._decode(original), fit._decode(out)
+    [was], [now] = before["session_mesgs"], after["session_mesgs"]
+    assert {k: v for k, v in now.items() if k in was} == was
+    assert set(now) - set(was) == {"total_calories", "total_work", "sub_sport"}
+    assert after["record_mesgs"] == before["record_mesgs"]
+    assert after["lap_mesgs"] == before["lap_mesgs"]
+
+
+def test_only_the_additions_that_are_known_are_made(original, tmp_path):
+    out = tmp_path / "garmin.fit"
+    convert(original, out, EDGE, Additions(calories=650))
+    messages = fit._decode(out)
+    [session] = messages["session_mesgs"]
+    assert session["total_calories"] == 650
+    assert "total_work" not in session and "sub_sport" not in session
+    assert messages["sport_mesgs"] == [{"sport": "cycling", "sub_sport": "generic"}]
+
+
+def test_without_additions_the_session_is_the_karoos(original, tmp_path):
+    out = tmp_path / "garmin.fit"
+    convert(original, out, EDGE)
+    assert fit._decode(out)["session_mesgs"] == fit._decode(original)["session_mesgs"]
+
+
+def test_calories_the_device_counted_itself_are_kept(tmp_path):
+    counted = tmp_path / "ride.fit"
+    counted.write_bytes(karoo_fit(calories=480))
+    out = tmp_path / "garmin.fit"
+    convert(counted, out, EDGE, INDOOR_SESSION)
+    [session] = fit._decode(out)["session_mesgs"]
+    assert session["total_calories"] == 480
+    # What the file did not have is still filled in.
+    assert session["total_work"] == 600000
+
+
+def test_check_notices_a_session_that_is_not_the_original_plus_the_additions(original, tmp_path):
+    out = tmp_path / "garmin.fit"
+    convert(original, out, EDGE, INDOOR_SESSION)
+    with pytest.raises(FitError, match=r"changed the ride data \(session_mesgs\)"):
+        fit.check(original, out, EDGE, Additions(calories=651, work=600000, sub_sport="indoor_cycling"))
+    with pytest.raises(FitError, match=r"changed the ride data \(session_mesgs\)"):
+        fit.check(original, out, EDGE)
+
+
+def test_an_unknown_sub_sport_is_reported_not_guessed(original, tmp_path):
+    with pytest.raises(FitError, match="could not be rewritten"):
+        convert(original, tmp_path / "garmin.fit", EDGE, Additions(sub_sport="unicycling"))

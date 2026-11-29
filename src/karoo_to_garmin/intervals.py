@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import gzip
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 
@@ -23,6 +23,19 @@ KAROO = "karoo"
 # The ``source`` of an activity that Garmin Connect delivered.
 GARMIN_CONNECT = "GARMIN_CONNECT"
 
+# intervals.icu activity types and the FIT sub sport that says the same. A plain
+# "Ride" says nothing about bike or surface, so it has no entry.
+SUB_SPORTS = {
+    "GravelRide": "gravel_cycling",
+    "MountainBikeRide": "mountain",
+    "Cyclocross": "cyclocross",
+    "TrackRide": "track_cycling",
+    "VirtualRide": "virtual_activity",
+    "EBikeRide": "e_bike_fitness",
+    "EMountainBikeRide": "e_bike_mountain",
+}
+INDOOR = "indoor_cycling"
+
 
 @dataclass(frozen=True)
 class Ride:
@@ -30,7 +43,13 @@ class Ride:
 
     ``start`` is local time without a zone, as intervals.icu reports it in
     ``start_date_local``: the time the rider saw on the day, wherever that was.
-    It is only shown and used for naming, never compared with another clock.
+    It is shown, used for naming, and compared with other activities of the
+    same list. ``start_utc`` is the same moment as Garmin Connect tells it, and
+    is what an activity over there is matched by.
+
+    ``calories``, ``work`` and ``sub_sport`` are what intervals.icu knows about
+    the ride and the Karoo's file does not say. Each is None when intervals.icu
+    has nothing, e.g. no calories for a ride without power.
     """
 
     id: str
@@ -39,6 +58,10 @@ class Ride:
     type: str
     distance: float  # metres
     moving_time: int  # seconds
+    start_utc: datetime | None = None
+    calories: int | None = None  # kcal
+    work: int | None = None  # joules
+    sub_sport: str | None = None  # name in the FIT profile, e.g. "gravel_cycling"
 
     @property
     def filename(self) -> str:
@@ -156,6 +179,7 @@ class Client:
 
 def _ride(activity: dict) -> Ride:
     """One entry of the activity list as a ``Ride``, with blanks for what intervals.icu left out."""
+    start_utc = activity.get("start_date")
     return Ride(
         id=activity["id"],
         start=datetime.fromisoformat(activity["start_date_local"]),
@@ -163,6 +187,12 @@ def _ride(activity: dict) -> Ride:
         type=activity.get("type") or "",
         distance=activity.get("distance") or 0.0,
         moving_time=activity.get("moving_time") or 0,
+        start_utc=datetime.fromisoformat(start_utc).astimezone(UTC) if start_utc else None,
+        calories=activity.get("calories") or None,
+        work=activity.get("icu_joules") or None,
+        # The activity type is the rider's own word for the ride and wins.
+        # Failing that, a session on the trainer is at least known to be indoors.
+        sub_sport=SUB_SPORTS.get(activity.get("type")) or (INDOOR if activity.get("trainer") else None),
     )
 
 

@@ -435,6 +435,187 @@ def test_copies_of_rides_that_got_through_wait_for_the_next_run_after_a_failure(
     assert site.deleted == ["g-i1", "g-i3"]
 
 
+# --- What the Karoo leaves out, and replacing rides that went up without it ---------
+
+
+def session_of(filename: str) -> dict:
+    return fit._decode(Path("fit/garmin") / filename)["session_mesgs"][0]
+
+
+def test_uploaded_file_carries_calories_work_and_the_kind_of_cycling(run):
+    rides = [
+        activity("i1", "2026-10-01T15:40:00", calories=572, icu_joules=526368, trainer=True),
+        activity("i3", "2026-10-03T09:30:00", calories=1760, icu_joules=1619930, type="GravelRide"),
+    ]
+    garmin = FakeGarmin(tokens="none")
+    out, _ = run(FakeIntervals(rides), garmin, "--yes", env=WITH_LOGIN)
+    indoor, gravel = session_of(FILES[0]), session_of(FILES[1])
+    assert (indoor["total_calories"], indoor["total_work"], indoor["sub_sport"]) == (572, 526368, "indoor_cycling")
+    assert (gravel["total_calories"], gravel["total_work"], gravel["sub_sport"]) == (1760, 1619930, "gravel_cycling")
+    # And that is what Garmin reads from them.
+    assert [(a["calories"], a["subSport"]) for a in garmin.on_garmin] == [(572, "indoor_cycling"), (1760, "gravel_cycling")]
+    assert "Indoor cycling" in out and "Gravel cycling" in out and "1760" in out
+
+
+def test_a_ride_intervals_knows_no_calories_for_goes_up_without(run):
+    rides = [activity("i1", "2026-10-01T15:40:00", calories=None, icu_joules=None)]
+    _, code = run(FakeIntervals(rides), FakeGarmin(tokens="none"), "--yes", env=WITH_LOGIN)
+    assert code == 0
+    assert "total_calories" not in session_of(FILES[0])
+
+
+def test_the_copy_is_rewritten_on_every_run_with_what_intervals_says_now(run):
+    site = FakeIntervals([activity("i1", "2026-10-01T15:40:00", calories=500)])
+    run(site, None, "--dry-run")
+    assert session_of(FILES[0])["total_calories"] == 500
+    site.activities[0]["calories"] = 520
+    site.activities[0]["type"] = "MountainBikeRide"
+    run(site, None, "--dry-run")
+    assert (session_of(FILES[0])["total_calories"], session_of(FILES[0])["sub_sport"]) == (520, "mountain")
+    # The original was fetched once.
+    assert len(site.downloads) == 1
+
+
+def uploaded_once(run, site) -> FakeGarmin:
+    """A Garmin account that got the site's rides in an earlier run, before intervals.icu had calories for them."""
+    for a in site.activities:
+        a["calories"] = None
+    garmin = FakeGarmin(tokens="none", sends_back_to=site)
+    run(site, garmin, "--yes", env=WITH_LOGIN)
+    assert garmin.on_garmin and all(a["calories"] is None for a in garmin.on_garmin)
+    for a in site.activities:
+        a["calories"] = 650
+    return garmin
+
+
+def test_replace_deletes_the_old_version_and_uploads_the_new_one(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    old_ids = [a["activityId"] for a in garmin.on_garmin]
+
+    out, code = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
+    assert code == 0
+    assert garmin.deleted == old_ids
+    assert [a["calories"] for a in garmin.on_garmin] == [650, 650]
+    assert not set(old_ids) & {a["activityId"] for a in garmin.on_garmin}
+    assert out.count("replaced") == 2
+    assert "2 to upload (2 of them again)" in out
+    assert set(record()) == {"i1", "i3"}
+    # The new uploads came back to intervals.icu like any other, and were removed there.
+    assert site.deleted == ["g-i1", "g-i3", "g-i1", "g-i3"]
+    assert [a["id"] for a in site.activities] == ["i1", "i2", "i3"]
+
+
+def test_replace_only_touches_the_period_asked_for(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    kept = garmin.on_garmin[0]["activityId"]
+    run(site, garmin, "--replace", "--yes", "--since", "2026-10-03", "--until", "2026-10-03", env=WITH_LOGIN)
+    assert garmin.uploaded[2:] == [FILES[1]]
+    assert kept in {a["activityId"] for a in garmin.on_garmin}
+    assert [a["calories"] for a in garmin.on_garmin] == [None, 650]
+
+
+def test_replace_also_uploads_what_was_never_uploaded(run):
+    site = FakeIntervals(RIDES[:2])
+    garmin = uploaded_once(run, site)
+    site.activities.append(dict(RIDES[2]))
+    out, _ = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
+    assert "2 to upload (1 of them again)" in out
+    assert len(garmin.on_garmin) == 2 and len(garmin.deleted) == 1
+
+
+def test_replace_asks_with_the_deletion_spelled_out(run, monkeypatch):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    asked = []
+    monkeypatch.setattr(cli.Confirm, "ask", lambda prompt, **kw: asked.append(prompt.strip()) or False)
+    run(site, garmin, "--replace", tty=True)
+    assert asked == ["Upload 2 rides to Garmin Connect, deleting 2 old versions there first?"]
+    assert garmin.deleted == []
+
+
+def test_replace_dry_run_touches_nothing(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    logins = len(garmin.logins)
+    out, _ = run(site, garmin, "--replace", "--dry-run")
+    assert "2 to upload (2 of them again)" in out
+    assert garmin.deleted == [] and len(garmin.logins) == logins
+    assert set(record()) == {"i1", "i3"}
+
+
+def test_replace_uploads_a_ride_whose_old_version_was_deleted_by_hand(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    garmin.on_garmin = []
+    out, code = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
+    assert code == 0
+    assert garmin.deleted == []
+    assert len(garmin.on_garmin) == 2
+    assert "replaced" not in out
+
+
+def test_replace_says_so_when_garmin_keeps_the_version_it_has(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    # Garmin has the rides, but files them under another device, so the old versions are not found.
+    for a in garmin.on_garmin:
+        a["deviceId"] = 3999999999
+    garmin.upload_status = {FILES[0]: 409, FILES[1]: 409}
+    out, code = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
+    assert code == 0
+    assert garmin.deleted == []
+    assert out.count("not replaced: Garmin Connect kept the version it has") == 2
+    assert "not back from Garmin Connect yet" not in out
+
+
+def test_failed_delete_stops_the_run_and_the_ride_stays_recorded(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    garmin.fail_delete = True
+    out, code = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
+    assert code == 1
+    assert "Stopped after 0 of 2 rides" in out and "did not delete activity" in out
+    assert len(garmin.on_garmin) == 2
+    assert set(record()) == {"i1", "i3"}
+
+
+def test_upload_that_fails_after_the_delete_is_made_up_for_by_the_next_run(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    garmin.upload_status = {FILES[0]: 500}
+    _, code = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
+    assert code == 1
+    # Deleted on Garmin and not uploaded again: the record must not claim otherwise.
+    assert set(record()) == {"i3"}
+    assert len(garmin.on_garmin) == 1
+
+    garmin.upload_status = {}
+    out, _ = run(site, garmin, "--yes", env=WITH_LOGIN)
+    assert "1 to upload · 1 already uploaded" in out
+    assert len(garmin.on_garmin) == 2 and set(record()) == {"i1", "i3"}
+
+
+def test_replace_refuses_to_pick_between_two_activities_at_the_same_start(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    # The real Edge recorded the same ride alongside the Karoo.
+    garmin.on_garmin.append({**garmin.on_garmin[0], "activityId": 9999, "startTimeGMT": "2026-10-01 15:40:02"})
+    out, code = run(site, garmin, "--replace", "--yes", env=WITH_LOGIN)
+    assert code == 1
+    assert "2 activities from this device" in out
+    assert garmin.deleted == []
+
+
+def test_cleanup_wins_over_replace(run):
+    site = FakeIntervals(RIDES)
+    garmin = uploaded_once(run, site)
+    uploads = len(garmin.uploaded)
+    run(site, garmin, "--cleanup", "--replace", "--yes")
+    assert len(garmin.uploaded) == uploads and garmin.deleted == []
+
+
 def test_missing_unit_id_is_explained(run):
     out, code = run(FakeIntervals(RIDES), None, "--dry-run", unit_id=None)
     assert code == 1

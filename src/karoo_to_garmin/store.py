@@ -70,6 +70,20 @@ class Store:
             "garmin_activity_id": upload.activity_id,
             "uploaded_at": datetime.now().isoformat(timespec="seconds"),
         }
+        self._save()
+
+    def forget(self, ride: Ride) -> None:
+        """Take the ride out of the record, because it is no longer on Garmin Connect.
+
+        This is called between deleting a ride there and uploading it again.
+        Should the upload then fail, the next run sees the ride as not
+        uploaded and sends it, where otherwise it would be missing on Garmin
+        and counted as done here.
+        """
+        self._uploaded.pop(ride.id, None)
+        self._save()
+
+    def _save(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         draft = self.record.with_name(self.record.name + ".part")
         draft.write_text(json.dumps(self._uploaded, indent=2, ensure_ascii=False), encoding="utf-8")

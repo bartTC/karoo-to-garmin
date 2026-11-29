@@ -30,8 +30,8 @@ from rich.table import Table
 
 from . import __version__
 from .errors import FitError, GarminAuthError, GarminError, IntervalsAuthError, KarooToGarminError
-from .fit import Device, convert
-from .garmin import DUPLICATE, GarminConnect
+from .fit import Additions, Device, convert
+from .garmin import DUPLICATE, GarminConnect, find_upload
 from .intervals import Client, Ride, garmin_copies, karoo_rides
 from .store import Store
 
@@ -115,6 +115,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dir", type=Path, default=Path("fit"), help="Where the FIT files are kept (default: ./fit)")
     p.add_argument("--api-key", help="intervals.icu API key (env: INTERVALS_ICU_API_KEY)")
     p.add_argument("--dry-run", action="store_true", help="Fetch and rewrite the rides, never upload or delete")
+    p.add_argument(
+        "--replace", action="store_true",
+        help="Upload the rides of the period again, also those already on Garmin Connect; "
+        "the version there is deleted first",
+    )  # fmt: skip
     p.add_argument(
         "--cleanup", action="store_true",
         help="Upload nothing; only delete the copies Garmin Connect sent back to intervals.icu",
@@ -249,15 +254,23 @@ def render_table(rides: list[Ride]) -> Table:
     would read square brackets in a name as markup.
     """
     table = Table(box=None, pad_edge=False, header_style="bold")
-    for column, justify in (("#", "right"), ("Date", "left"), ("Start", "left"), ("Ride", "left"),
-                            ("Type", "left"), ("Distance", "right"), ("Moving", "right")):  # fmt: skip
+    for column, justify in (("#", "right"), ("Date", "left"), ("Start", "left"), ("Ride", "left"), ("Sport", "left"),
+                            ("Distance", "right"), ("Moving", "right"), ("kcal", "right")):  # fmt: skip
         table.add_column(column, justify=justify)
     for n, ride in enumerate(rides, 1):
         table.add_row(
-            str(n), f"{ride.start:%a %Y-%m-%d}", f"{ride.start:%H:%M}", escape(ride.name), ride.type,
-            f"{ride.distance / 1000:.1f} km", fmt_duration(ride.moving_time),
+            str(n), f"{ride.start:%a %Y-%m-%d}", f"{ride.start:%H:%M}", escape(ride.name), sport_label(ride),
+            f"{ride.distance / 1000:.1f} km", fmt_duration(ride.moving_time), str(ride.calories or "—"),
         )  # fmt: skip
     return table
+
+
+def sport_label(ride: Ride) -> str:
+    """The kind of cycling the ride will be filed under on Garmin Connect, in words.
+
+    A ride without a sub sport stays what the Karoo recorded, plain cycling.
+    """
+    return (ride.sub_sport or "cycling").replace("_", " ").capitalize()
 
 
 def count(n: int, singular: str, plural: str | None = None) -> str:
@@ -280,12 +293,14 @@ def describe(device: Device) -> str:
 
 
 def prepare(client: Client, store: Store, rides: list[Ride], device: Device) -> tuple[list[Ride], list[str]]:
-    """Fetch and rewrite what is not on disk yet, and say which rides are ready.
+    """Fetch what is not on disk yet, rewrite every ride, and say which rides are ready.
 
-    Files that exist are reused, so a second run downloads and converts
-    nothing it already has. A ride whose file cannot be read or rewritten is
-    left out of the result and described in the second list; the other rides
-    are not affected.
+    An original is downloaded once and then reused. The copy for Garmin is
+    made anew each time, because what goes into it can change between runs:
+    the device in the configuration, and the calories and activity type
+    intervals.icu has for the ride. A ride whose file cannot be read or
+    rewritten is left out of the result and described in the second list; the
+    other rides are not affected.
 
     A failure to reach intervals.icu is not collected that way. It is raised
     and ends the run, since it would hit every ride after it as well.
@@ -298,9 +313,8 @@ def prepare(client: Client, store: Store, rides: list[Ride], device: Device) -> 
                 if not original.exists():
                     original.parent.mkdir(parents=True, exist_ok=True)
                     original.write_bytes(client.original_file(ride.id))
-                if not converted.exists():
-                    converted.parent.mkdir(parents=True, exist_ok=True)
-                    convert(original, converted, device)
+                converted.parent.mkdir(parents=True, exist_ok=True)
+                convert(original, converted, device, Additions(ride.calories, ride.work, ride.sub_sport))
             except FitError as exc:
                 problems.append(f"{ride.start:%Y-%m-%d} {ride.name}: {exc}")
             else:
@@ -357,8 +371,10 @@ def run() -> None:
     uploaded are dropped, and the rest are fetched, rewritten and shown,
     together with any copies Garmin sent back after an earlier run.
 
-    With ``--cleanup`` the uploading part is left out entirely and only those
-    copies are dealt with.
+    With ``--replace`` the rides already uploaded are not dropped but sent
+    again, each after its old version on Garmin Connect has been deleted. With
+    ``--cleanup`` the uploading part is left out entirely and only the copies
+    are dealt with.
 
     Only after that preview can the run change anything, and it stops instead
     on ``--dry-run``, without a terminal unless ``--yes`` was given, and when
@@ -386,9 +402,13 @@ def run() -> None:
 
     activities = client.activities(since, until)
     rides = karoo_rides(activities)
-    # With --cleanup no ride is pending, so the run goes straight to the copies.
-    pending = [] if args.cleanup else [r for r in rides if not store.is_uploaded(r)]
     done = sum(store.is_uploaded(r) for r in rides)
+    if args.cleanup:
+        pending = []  # the run goes straight to the copies
+    elif args.replace:
+        pending = rides
+    else:
+        pending = [r for r in rides if not store.is_uploaded(r)]
     copies = garmin_copies(activities)
 
     console.print()
@@ -405,10 +425,12 @@ def run() -> None:
         return
 
     ready, problems = prepare(client, store, pending, device) if pending else ([], [])
+    replacing = [r for r in ready if store.is_uploaded(r)]
     if pending:
         console.print(render_table(ready))
+        again = f" ({len(replacing)} of them again)" if replacing else ""
         folder = escape(str(args.dir / "garmin"))
-        console.print(f"  {len(ready)} to upload · {done} already uploaded · files in {folder}\n")
+        console.print(f"  {len(ready)} to upload{again} · {done} already uploaded · files in {folder}\n")
     for problem in problems:
         console.print(f"  [yellow]Skipped[/] {escape(problem)}")
     if problems:
@@ -434,7 +456,7 @@ def run() -> None:
         if not sys.stdin.isatty():
             console.print("  [yellow]Not a terminal; pass --yes to run unattended.[/]\n")
             return
-        if not Confirm.ask(f"  {question(ready, copies)}", default=False):
+        if not Confirm.ask(f"  {question(ready, copies, replacing)}", default=False):
             console.print("\n  Cancelled, nothing changed.\n")
             return
 
@@ -443,18 +465,30 @@ def run() -> None:
         garmin = GarminConnect(state_dir() / "garmin-tokens")
         garmin.login(ask_credentials, ask_mfa_code)
         console.print()
+        on_garmin = garmin.uploads(since, until, device.unit_id) if replacing else []
         uploaded = 0
         try:
             for ride in ready:
+                replaced = False
+                if store.is_uploaded(ride):
+                    old = find_upload(on_garmin, ride.start_utc)
+                    if old:
+                        garmin.delete(old.id)
+                        replaced = True
+                    # From here on the ride counts as not uploaded, whatever happens next.
+                    store.forget(ride)
                 result = garmin.upload(store.converted(ride))
                 store.mark_uploaded(ride, result)
                 uploaded += 1
-                # A ride Garmin already had sends no new copy, so there is nothing to wait for.
-                if result.status == DUPLICATE:
-                    note = "  [dim]was already there[/]"
-                else:
-                    note = ""
+                if result.status != DUPLICATE:
+                    # Only a ride Garmin took as new is sent on to intervals.icu.
                     new.append(ride)
+                    note = "  [dim]replaced[/]" if replaced else ""
+                elif ride in replacing:
+                    # Its old version was not found among this device's activities, yet Garmin has the ride.
+                    note = "  [yellow]not replaced: Garmin Connect kept the version it has[/]"
+                else:
+                    note = "  [dim]was already there[/]"
                 console.print(f"  [green]✓[/] {ride.start:%Y-%m-%d}  {escape(ride.name)}{note}")
         except (GarminError, KeyboardInterrupt):
             console.print(f"\n  [yellow]Stopped after {uploaded} of {count(len(ready), 'ride')}; run again for the rest.[/]")
@@ -480,19 +514,24 @@ def run() -> None:
     console.print()
 
 
-def question(ready: list[Ride], copies: list[Ride]) -> str:
+def question(ready: list[Ride], copies: list[Ride], replacing: list[Ride]) -> str:
     """The one question a run asks, naming everything a yes sets in motion.
 
     Uploading and deleting are confirmed together. The copies only exist
     because of the uploads, and a ride that is uploaded while its copy stays
-    would leave intervals.icu counting it twice.
+    would leave intervals.icu counting it twice. A replacement is named as
+    what it is on the Garmin side: the old version there is deleted for good.
     """
-    rides, old = count(len(ready), "ride"), count(len(copies), "copy", "copies")
-    if ready and copies:
-        return f"Upload {rides} to Garmin Connect and delete {old} from intervals.icu?"
+    steps = []
     if ready:
-        return f"Upload {rides} to Garmin Connect?"
-    return f"Delete {old} from intervals.icu?"
+        step = f"upload {count(len(ready), 'ride')} to Garmin Connect"
+        if replacing:
+            step += f", deleting {count(len(replacing), 'old version')} there first,"
+        steps.append(step)
+    if copies:
+        steps.append(f"delete {count(len(copies), 'copy', 'copies')} from intervals.icu")
+    sentence = " and ".join(steps).removesuffix(",")
+    return sentence[0].upper() + sentence[1:] + "?"
 
 
 if __name__ == "__main__":

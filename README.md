@@ -37,7 +37,8 @@ just run
 
 1. The Karoo rides are read from intervals.icu, each with the FIT file exactly
    as the Karoo wrote it.
-2. A copy of the file is made that names your Garmin device as its recorder.
+2. A copy of the file is made that names your Garmin device as its recorder,
+   and gets the calories, the work and the kind of cycling the Karoo left out.
 3. The copy is checked against the original before it may leave the machine.
 4. It is uploaded to Garmin Connect, which then counts the ride.
 5. Garmin passes every new activity on to connected services. So the ride
@@ -54,11 +55,11 @@ just run
 ╰────────────────────────────────────────────────────────────────────────────╯
   Recorded as: Garmin Edge 1050 · unit 3000000001 · firmware 31.33
 
- #  Date            Start  Ride             Type  Distance  Moving
- 1  Mon 2026-09-28  17:30  Evening Ride     Ride   31.4 km  1:22 h
- 2  Wed 2026-09-30  18:05  Threshold 3 x 8  Ride   28.0 km  1:01 h
- 3  Thu 2026-10-01  15:40  Endurance ride   Ride   52.3 km  2:14 h
- 4  Sat 2026-10-03  09:30  Morning Ride     Ride   74.9 km  3:10 h
+ #  Date            Start  Ride             Sport           Distance  Moving  kcal
+ 1  Mon 2026-09-28  17:30  Evening Ride     Cycling          31.4 km  1:22 h   790
+ 2  Wed 2026-09-30  18:05  Threshold 3 x 8  Indoor cycling   28.0 km  1:01 h   640
+ 3  Thu 2026-10-01  15:40  Endurance ride   Cycling          52.3 km  2:14 h  1180
+ 4  Sat 2026-10-03  09:30  Morning Ride     Gravel cycling   74.9 km  3:10 h  1905
   4 to upload · 30 already uploaded · files in fit/garmin
 
   Garmin Connect sends each ride back to intervals.icu. Those copies are deleted there again.
@@ -142,16 +143,38 @@ for your own account and your own device.
 
 Three places in the FIT file say who recorded it, and they are rewritten from
 "Hammerhead Karoo" to your Garmin device: the file id, the file creator, and
-the device entry of the recorder itself. Sensors, records, laps, the session
-and the Karoo's own data fields stay as they are.
+the device entry of the recorder itself. Sensors, records, laps and the
+Karoo's own data fields stay as they are.
 [FIT File Faker](https://github.com/jat255/Fit-File-Faker) does the rewriting.
 
-Each copy is checked before it may be uploaded. It has to be an intact FIT
-file, name the new device, and hold exactly the records, laps and session of
-the original. A ride that fails is skipped and reported, the others still go.
+A Karoo also writes less into a file than an Edge does. Some of it can be
+made up for, some cannot:
 
-Not changed: the sport. The Karoo writes plain "cycling", so a gravel ride or a
-trainer session arrives on Garmin Connect as an ordinary ride.
+| | Karoo file | Edge file | In the copy |
+| --- | --- | --- | --- |
+| Calories | missing | written by the device | filled in from intervals.icu |
+| Work (kJ) | missing | written by the device | filled in from intervals.icu |
+| Kind of cycling (gravel, indoor, …) | plain "cycling" | set | set from intervals.icu |
+| Training Effect, load | missing | written by the device | left out; Garmin Connect works them out |
+| Cycling dynamics (power phase, platform centre offset, seated and standing time) | not recorded | recorded | cannot be added |
+| Respiration rate | not recorded | recorded | cannot be added |
+| Left/right balance | recorded | recorded | kept |
+| Power, heart rate, cadence, GPS, elevation, temperature | recorded | recorded | kept |
+
+Garmin Connect does not work out calories for an uploaded ride; it shows what
+the file says. So the calories and the work intervals.icu has for the ride are
+written into the session, unless the file has its own.
+
+The kind of cycling follows the activity type in intervals.icu: a Gravel Ride
+becomes gravel cycling, a Mountain Bike Ride mountain biking, and so on. A
+ride that intervals.icu knows to be on a trainer becomes indoor cycling. A
+plain Ride stays plain cycling. Set the type in intervals.icu before the
+upload if it matters to you.
+
+Each copy is checked before it may be uploaded. It has to be an intact FIT
+file, name the new device, hold exactly the records and laps of the original,
+and a session that is the original's plus those additions. A ride that fails
+is skipped and reported, the others still go.
 
 ## The copy Garmin sends back
 
@@ -199,8 +222,31 @@ A ride is uploaded once. `uploaded.json` remembers it, and a ride Garmin
 Connect already has (say, imported by hand) is recognised there and counted as
 done. A run that stops halfway picks up with the next ride.
 
-The copies are made once. After changing the device in `.env`, delete
-`fit/garmin/` so they are made again.
+The original is downloaded once. The copy is made anew on every run, with the
+device from `.env` and what intervals.icu says about the ride at that moment.
+
+## Uploading a ride again
+
+Garmin Connect keeps the first version of a ride it was given. To send a
+better one, e.g. after changing the activity type in intervals.icu, or for
+rides that went up before the calories were filled in:
+
+```
+just replace --since 2026-10-01 --until 2026-10-07
+```
+
+For every ride of the period that was uploaded before, the version on Garmin
+Connect is deleted and the new copy uploaded in its place. Rides of the period
+that were never uploaded go up as usual, and Garmin's copies in intervals.icu
+are removed as after any upload.
+
+Deleting on Garmin Connect is final. Whatever was changed on the activity
+there, such as its name, notes or gear, is gone with it.
+
+The old version is found among the activities Garmin attributes to your
+device, by its start time. Nothing recorded on another device can be picked.
+If the device itself recorded something starting within the same few seconds,
+the run stops and asks you to delete the right one by hand.
 
 ## Usage
 
@@ -210,6 +256,7 @@ just check                        # preview, never upload
 just run --since 2026-09-01       # look further back than 90 days
 just run --yes                    # upload without asking
 just cleanup                      # only delete the copies Garmin sent back
+just replace --since 2026-10-01   # upload again, replacing what is on Garmin
 ```
 
 | Flag | Default | Meaning |
@@ -219,6 +266,7 @@ just cleanup                      # only delete the copies Garmin sent back
 | `--dir` | `./fit` | Where the FIT files are kept |
 | `--api-key` | `$INTERVALS_ICU_API_KEY` | Your intervals.icu API key |
 | `--dry-run` | | Fetch and rewrite the rides, never upload or delete |
+| `--replace` | | Upload the rides of the period again; the version on Garmin Connect is deleted first |
 | `--cleanup` | | Upload nothing; only delete the copies Garmin sent back |
 | `--yes` | | Skip the confirmation prompt |
 

@@ -11,6 +11,10 @@ run *ARGS:
 check *ARGS:
     uv run karoo-to-garmin --dry-run {{ARGS}}
 
+# Upload the rides of a period again, replacing what is on Garmin Connect
+replace *ARGS:
+    uv run karoo-to-garmin --replace {{ARGS}}
+
 # Upload nothing; delete the copies Garmin sent back to intervals.icu
 cleanup *ARGS:
     uv run karoo-to-garmin --cleanup {{ARGS}}

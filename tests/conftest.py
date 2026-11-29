@@ -1,7 +1,17 @@
+from datetime import date
+
 import pytest
 from rich.console import Console
 
 from karoo_to_garmin import cli
+
+
+class Today(date):
+    """The day the tests take place, so "the last 90 days" does not move with the calendar."""
+
+    @classmethod
+    def today(cls) -> date:
+        return date(2026, 10, 4)
 
 
 @pytest.fixture(autouse=True)
@@ -21,5 +31,6 @@ def isolate(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "console", Console(width=120, highlight=False))
+    monkeypatch.setattr(cli, "date", Today)
     # No test should sit out the minute a real run gives Garmin to send a ride back.
     monkeypatch.setattr(cli, "COPY_WAIT", 0)
