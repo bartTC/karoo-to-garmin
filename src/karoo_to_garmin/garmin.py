@@ -1,0 +1,151 @@
+"""Log in to Garmin Connect and upload activity files.
+
+There is no official API for this. python-garminconnect speaks the protocol of
+Garmin's own mobile app, which works until Garmin changes it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import garminconnect
+from garminconnect import (
+    GarminConnectAuthenticationError,
+    GarminConnectConnectionError,
+    GarminConnectTooManyRequestsError,
+)
+
+from .errors import GarminAuthError, GarminError, GarminRateLimitError
+
+UPLOADED = "uploaded"
+DUPLICATE = "duplicate"
+
+
+@dataclass(frozen=True)
+class Upload:
+    """The outcome of sending one file to Garmin Connect.
+
+    ``status`` is ``UPLOADED`` for a new activity and ``DUPLICATE`` when Garmin
+    Connect already had it. Both mean the ride is there, so both count as
+    done. ``activity_id`` is recorded for reference only; nothing depends on it.
+    """
+
+    status: str  # UPLOADED or DUPLICATE
+    activity_id: int | None = None  # Garmin's id, when it answers with one
+
+
+class GarminConnect:
+    """One Garmin Connect account, logged in through tokens saved in ``token_dir``.
+
+    This wraps python-garminconnect so the rest of the package deals with two
+    calls and with this package's own exceptions. ``api`` is the constructor of
+    the underlying client. The tests pass a stand-in there, so no test ever
+    talks to Garmin.
+    """
+
+    def __init__(self, token_dir: Path, api: Callable[..., garminconnect.Garmin] = garminconnect.Garmin) -> None:
+        self.token_dir = token_dir
+        self._api = api
+        self._garmin: garminconnect.Garmin | None = None
+
+    def login(self, credentials: Callable[[], tuple[str, str]], mfa_code: Callable[[], str]) -> None:
+        """Log in with the saved tokens, and only ask for ``credentials`` when they no longer work.
+
+        Every password login is a request Garmin may answer with a temporary
+        block, so the saved tokens always go first. ``credentials`` is a
+        callable for the same reason: it is only called when a password is
+        really needed, so with a working token nobody is asked for anything.
+        ``mfa_code`` is called by the underlying client in the middle of a
+        password login, if Garmin wants a one-time code.
+
+        Tokens Garmin no longer accepts lead to a fresh password login. A rate
+        limit does not: it is raised as ``GarminRateLimitError`` straight away,
+        because another attempt would only prolong the block.
+
+        The token directory is created for the owner only. What is in it gives
+        access to the account without a password.
+        """
+        self.token_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if any(self.token_dir.glob("*.json")):
+            try:
+                self._garmin = self._connect(None, None, mfa_code)
+            except GarminAuthError:
+                pass  # expired or revoked: fall through to a fresh login
+            else:
+                return
+        email, password = credentials()
+        self._garmin = self._connect(email, password, mfa_code)
+
+    def upload(self, path: Path) -> Upload:
+        """Upload one FIT file and say whether Garmin Connect took it as new.
+
+        An activity Garmin already has is answered with HTTP 409. That is
+        reported as ``DUPLICATE`` and not raised: the ride is where it should
+        be, whoever put it there.
+
+        Everything else Garmin refuses raises ``GarminError``, or its subclasses
+        for a rate limit and for a login that stopped working mid-run. Calling
+        this before ``login()`` raises ``GarminError`` as well.
+
+        python-garminconnect also has ``import_activity``, described as an
+        upload Garmin does not pass on to connected services. It was tried here
+        to keep the ride from coming back to intervals.icu, and Garmin passed
+        it on all the same, so the plain upload stays.
+        """
+        if self._garmin is None:
+            raise GarminError("Not logged in to Garmin Connect.")
+        try:
+            result = self._garmin.upload_activity(str(path))
+        except GarminConnectTooManyRequestsError as exc:
+            raise GarminRateLimitError(f"Garmin Connect is rate limiting uploads: {exc}") from exc
+        except GarminConnectAuthenticationError as exc:
+            raise GarminAuthError(f"Garmin Connect rejected the login during the upload: {exc}") from exc
+        except GarminConnectConnectionError as exc:
+            status = getattr(exc.response, "status_code", None)
+            if status == 409:
+                return Upload(DUPLICATE)
+            if status == 429:
+                raise GarminRateLimitError(f"Garmin Connect is rate limiting uploads: {exc}") from exc
+            if status in (401, 403):
+                raise GarminAuthError(f"Garmin Connect rejected the login during the upload: {exc}") from exc
+            raise GarminError(f"Garmin Connect refused {path.name}: {exc}") from exc
+        return Upload(UPLOADED, _activity_id(result))
+
+    def _connect(self, email: str | None, password: str | None, mfa_code: Callable[[], str]) -> garminconnect.Garmin:
+        """Run one login attempt and translate its failures into this package's exceptions.
+
+        Without email and password, python-garminconnect logs in from the
+        token directory alone and reports missing or unusable tokens as an
+        authentication error. With them it does a full login, calls
+        ``mfa_code`` if Garmin asks for a one-time code, and writes fresh tokens
+        to the directory.
+        """
+        garmin = self._api(email, password, prompt_mfa=mfa_code)
+        try:
+            garmin.login(tokenstore=str(self.token_dir))
+        except GarminConnectTooManyRequestsError as exc:
+            raise GarminRateLimitError(
+                f"Garmin Connect is rate limiting logins ({exc}). Wait a few hours before trying again."
+            ) from exc
+        except GarminConnectAuthenticationError as exc:
+            raise GarminAuthError(f"Garmin Connect login failed: {exc}") from exc
+        except GarminConnectConnectionError as exc:
+            raise GarminError(f"Could not reach Garmin Connect: {exc}") from exc
+        return garmin
+
+
+def _activity_id(result: object) -> int | None:
+    """Garmin's id for the new activity, if the answer carries one.
+
+    python-garminconnect returns Garmin's answer already parsed. It is read as
+    the import result Garmin's upload endpoint is known for. Garmin can also
+    accept a file and process it afterwards, and then names no activity yet.
+    A missing id is therefore normal and returned as None, never treated as a
+    failed upload.
+    """
+    try:
+        return result["detailedImportResult"]["successes"][0]["internalId"]
+    except (KeyError, IndexError, TypeError):
+        return None

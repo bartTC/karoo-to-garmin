@@ -1,0 +1,19 @@
+# Credentials
+.env
+
+# Downloaded and rewritten rides, and the record of uploads
+fit/
+
+# Build artefacts
+dist/
+*.egg-info/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Tests
+.pytest_cache/
+.coverage
+htmlcov/
