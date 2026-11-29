@@ -12,7 +12,7 @@ from karoo_to_garmin.garmin import GarminConnect
 
 RIDES = [
     activity("i1", "2026-10-01T15:40:00", name="Endurance ride"),
-    activity("i2", "2026-10-02T10:20:00", name="Kayak", device="Garmin fenix 8"),
+    activity("i2", "2026-10-02T10:20:00", name="Trail run", device="Garmin Forerunner 965"),
     activity("i3", "2026-10-03T09:30:00", name="Lunch ride"),
 ]
 FILES = ["2026-10-01_i1.fit", "2026-10-03_i3.fit"]
@@ -56,7 +56,7 @@ def test_dry_run_rewrites_the_karoo_rides_but_never_contacts_garmin(run):
     out, code = run(site, garmin, "--dry-run")
     assert code == 0
     assert "Endurance ride" in out and "Lunch ride" in out
-    assert "Kayak" not in out
+    assert "Trail run" not in out
     assert "2 to upload · 0 already uploaded" in out
     assert "Recorded as: Garmin Edge 1050 · unit 3000000001" in out
     assert "nothing uploaded and nothing deleted" in out
@@ -72,7 +72,7 @@ def test_yes_uploads_the_karoo_rides_oldest_first_and_records_them(run):
     assert garmin.uploaded == FILES
     assert garmin.logins == [("me@example.com", "hunter2")]
     assert "2 rides on Garmin Connect" in out
-    # Nothing came back from Garmin in this test, and the Kayak from the watch is not a copy.
+    # Nothing came back from Garmin in this test, and the run from the Garmin watch is not a copy.
     assert site.deleted == []
     assert "2 copies not back from Garmin Connect yet" in out
     assert set(record()) == {"i1", "i3"}
@@ -278,7 +278,7 @@ def test_copy_garmin_sends_back_is_deleted_right_after_the_upload(run):
     out, code = run(site, FakeGarmin(tokens="none", sends_back_to=site), "--yes", env=WITH_LOGIN)
     assert code == 0
     assert site.deleted == ["g-i1", "g-i3"]
-    # The Karoo originals and the Kayak from the watch are all still there.
+    # The Karoo originals and the run from the Garmin watch are all still there.
     assert [a["id"] for a in site.activities] == ["i1", "i2", "i3"]
     assert out.count("Garmin's copy removed from intervals.icu") == 2
     assert "not back from Garmin Connect yet" not in out
@@ -313,6 +313,42 @@ def test_run_gives_up_waiting_and_leaves_a_late_copy_to_the_next_run(run):
     assert "2 copies from Garmin Connect to delete from intervals.icu" in out
     assert site.deleted == ["g-i1", "g-i3"]
     assert garmin.logins == []
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"icu_garmin_sync_activities": False},
+        {"icu_garmin_sync_activities": True, "garmin_sync_activity_types": ["Run", "Swim"]},
+    ],
+)
+def test_no_waiting_when_the_account_takes_no_rides_from_garmin(run, monkeypatch, settings):
+    monkeypatch.setattr(cli, "COPY_WAIT", 60)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: pytest.fail("waited for a copy that cannot come"))
+    site = FakeIntervals(RIDES)
+    site.athlete = settings
+    garmin = FakeGarmin(tokens="none")
+    out, code = run(site, garmin, "--yes", env=WITH_LOGIN)
+    assert code == 0
+    assert garmin.uploaded == FILES
+    assert "sends each ride back" not in out
+    assert "not back from Garmin Connect yet" not in out
+    # One look at the activity list and no second one to watch for copies.
+    assert sum(r.url.path.endswith("/activities") for r in site.requests) == 1
+
+
+def test_a_copy_that_is_there_anyway_is_still_removed(run):
+    # The settings say no rides come from Garmin, yet one sits in the list, e.g. from before the setting changed.
+    site = FakeIntervals([*RIDES, garmin_copy(RIDES[0])])
+    site.athlete = {"icu_garmin_sync_activities": False}
+    run(site, FakeGarmin(tokens="none"), "--yes", env=WITH_LOGIN)
+    assert site.deleted == ["g-i1"]
+
+
+def test_settings_are_not_asked_for_when_nothing_is_uploaded(run):
+    site = FakeIntervals([*RIDES, garmin_copy(RIDES[0])])
+    run(site, None, "--cleanup", "--yes")
+    assert not any(r.url.path.endswith("/athlete/0") for r in site.requests)
 
 
 def test_cleanup_deletes_copies_and_uploads_nothing(run):

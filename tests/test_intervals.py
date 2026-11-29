@@ -15,7 +15,7 @@ def test_only_karoo_rides_come_back_oldest_first():
     site = FakeIntervals(
         [
             activity("i3", "2026-09-09T13:05:00"),
-            activity("i2", "2026-09-06T08:00:00", device="Garmin fenix 8"),
+            activity("i2", "2026-09-06T08:00:00", device="Garmin Forerunner 965"),
             activity("i4", "2026-09-07T08:00:00", device="Garmin Edge 1050"),
             activity("i5", "2026-09-07T09:00:00", device=None),
             activity("i1", "2026-09-02T17:10:07"),
@@ -75,6 +75,26 @@ def test_network_failure_is_an_intervals_error():
         client.activities(*SEPTEMBER)
 
 
+@pytest.mark.parametrize(
+    ("settings", "delivers"),
+    [
+        ({"icu_garmin_sync_activities": True, "garmin_sync_activity_types": None}, True),
+        ({"icu_garmin_sync_activities": True, "garmin_sync_activity_types": ["Run", "Ride"]}, True),
+        ({"icu_garmin_sync_activities": True, "garmin_sync_activity_types": ["GravelRide"]}, True),
+        # Only runs, swims and hikes are taken from Garmin: an uploaded ride does not come back.
+        ({"icu_garmin_sync_activities": True, "garmin_sync_activity_types": ["Run", "Swim", "Hike"]}, False),
+        ({"icu_garmin_sync_activities": False, "garmin_sync_activity_types": None}, False),
+        # An account that never connected Garmin.
+        ({}, False),
+    ],
+)
+def test_garmin_delivers_rides_follows_the_athletes_sync_settings(settings, delivers):
+    site = FakeIntervals([])
+    site.athlete = settings
+    assert site.client(athlete_id="i12345").garmin_delivers_rides() is delivers
+    assert site.requests[-1].url.path == "/api/v1/athlete/i12345"
+
+
 KAROO_RIDE = activity("i1", "2026-09-02T17:10:07")
 
 
@@ -87,7 +107,7 @@ def test_garmin_copy_is_the_garmin_activity_starting_in_the_same_second_as_a_kar
     "other",
     [
         # A run on the watch the same afternoon.
-        activity("i2", "2026-09-02T19:30:00", device="Garmin fenix 8"),
+        activity("i2", "2026-09-02T19:30:00", device="Garmin Forerunner 965"),
         # Started one second after the Karoo: not the rewritten file, whatever it is.
         activity("i2", "2026-09-02T17:10:08", device="Garmin Edge 1050"),
         # Same second, but it did not come through Garmin Connect.

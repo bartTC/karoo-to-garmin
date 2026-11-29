@@ -65,8 +65,8 @@ just run
   Upload 4 rides to Garmin Connect? [y/n] (n):
 ```
 
-Only rides the Karoo recorded are listed. Whatever a Garmin watch or Edge
-recorded is on Garmin Connect already and is never touched.
+Only rides the Karoo recorded are listed. Whatever a Garmin device recorded is
+on Garmin Connect already and is never touched.
 
 ## Setup
 
@@ -157,9 +157,9 @@ trainer session arrives on Garmin Connect as an ordinary ride.
 
 Garmin Connect hands every new activity to the services connected to the
 account. A ride uploaded here therefore shows up in intervals.icu a second
-time, and its training load would be counted twice. Neither Garmin nor
-intervals.icu can be told to skip just these rides, and the runs, hikes and
-paddles from a Garmin watch should keep arriving. So the copy is deleted.
+time, and its training load would be counted twice. intervals.icu cannot tell
+these rides from the activities a Garmin device really recorded, and those
+should keep arriving. So the copy is deleted.
 
 After an upload the run waits up to a minute for the copies and removes them.
 Garmin is usually seconds behind, but sometimes hours. For that there is
@@ -173,9 +173,16 @@ does the same sweep on the way.
 
 A copy is an activity that came from Garmin Connect and starts in the very
 same second as a Karoo ride. The rewritten file keeps the Karoo's timestamps,
-so its copy matches exactly; something recorded on a watch does not. The Karoo
-original is never deleted, and a Garmin activity whose Karoo original is gone
-is left alone.
+so its copy matches exactly; an activity a Garmin device recorded itself does
+not. The Karoo original is never deleted, and a Garmin activity whose Karoo
+original is gone is left alone.
+
+Where no copy can come, nothing is waited for. The tool reads from
+intervals.icu whether the account takes activities from Garmin Connect at all,
+and which types. That second setting is also a way to keep the copies from
+arriving in the first place: leave the cycling types out of what intervals.icu
+takes from Garmin, and no ride comes back. The price is that a ride recorded
+on a Garmin device no longer reaches intervals.icu either.
 
 Strava gets the ride from Garmin as well, but recognises it as a duplicate on
 its own.

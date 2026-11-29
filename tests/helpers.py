@@ -132,6 +132,8 @@ class FakeIntervals:
 
     def __init__(self, activities: list[dict], fit: bytes | None = None, status: int = 200, late: bool = False) -> None:
         self.activities = list(activities)
+        # The sync from Garmin Connect is switched on, for every activity type.
+        self.athlete = {"icu_garmin_sync_activities": True, "garmin_sync_activity_types": None}
         self.late = late
         self.on_the_way: list[dict] = []
         self.deleted: list[str] = []
@@ -150,6 +152,8 @@ class FakeIntervals:
             return httpx.Response(200, json={})
         if request.url.path.endswith("/activities"):
             return httpx.Response(200, json=self.activities)
+        if "/athlete/" in request.url.path:
+            return httpx.Response(200, json=self.athlete)
         return httpx.Response(200, content=self.fit)
 
     def client(self, api_key: str = "testkey", athlete_id: str = "0") -> Client:

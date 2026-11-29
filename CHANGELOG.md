@@ -4,9 +4,10 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - 2026-11-29
+## [Unreleased]
 
-First version.
+Nothing has been released yet. This is what the first release, 0.1.0, will
+contain.
 
 ### Added
 
@@ -37,5 +38,8 @@ First version.
   `--cleanup` (`just cleanup`) uploads nothing and only does this, for the
   times Garmin delivers hours late. A copy is a Garmin activity that starts in
   the same second as a Karoo ride; the Karoo original is never deleted.
+- No waiting for copies that cannot come: a run reads from intervals.icu
+  whether the account takes activities from Garmin Connect, and which types,
+  and skips the wait when no ride would be sent back.
 - `just run`, `just check` and `just cleanup` start it through `uv`, which
   installs what is needed on first use.

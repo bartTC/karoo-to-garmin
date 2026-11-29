@@ -372,7 +372,8 @@ def run() -> None:
 
     Deleting comes last: the run waits for Garmin's copies of the new rides to
     arrive in intervals.icu and removes them, so the training load there is
-    not counted twice.
+    not counted twice. An account that takes no rides from Garmin gets no
+    copies, and for it the wait is skipped.
     """
     args = build_parser().parse_args()
     # From the working directory, not from wherever the package is installed.
@@ -422,7 +423,10 @@ def run() -> None:
     if args.dry_run:
         console.print("  [dim]--dry-run, nothing uploaded and nothing deleted.[/]\n")
         return
-    if ready:
+    # Asked once, and only when something is about to be uploaded: without the
+    # sync from Garmin no copy comes back, and the run must not wait for one.
+    comes_back = bool(ready) and client.garmin_delivers_rides()
+    if comes_back:
         console.print(
             "  [dim]Garmin Connect sends each ride back to intervals.icu. Those copies are deleted there again.[/]"
         )
@@ -459,7 +463,7 @@ def run() -> None:
             f"\n  [green]✓[/] {count(uploaded, 'ride')} on Garmin Connect → https://connect.garmin.com/modern/activities"
         )
 
-    if new:
+    if new and comes_back:
         with console.status("  Waiting for Garmin Connect to send the rides back to intervals.icu …"):
             copies = await_copies(client, since, until, new)
     console.print()
@@ -468,7 +472,7 @@ def run() -> None:
         console.print(f"  [green]✓[/] {copy.start:%Y-%m-%d}  Garmin's copy removed from intervals.icu")
     back = {copy.start for copy in copies}
     late = [ride for ride in new if ride.start not in back]
-    if late:
+    if late and comes_back:
         console.print(
             f"  [yellow]{count(len(late), 'copy', 'copies')} not back from Garmin Connect yet; "
             "the next run removes them.[/]"

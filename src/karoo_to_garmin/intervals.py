@@ -1,6 +1,6 @@
 """A small intervals.icu client: the rides a Karoo recorded, and their original FIT files.
 
-Only the three calls this tool needs are here. intervals.icu is the source
+Only the four calls this tool needs are here. intervals.icu is the source
 because the Karoo already delivers every ride there, and because it keeps each
 file exactly as the device wrote it.
 """
@@ -106,6 +106,25 @@ class Client:
         # intervals.icu stores originals gzipped and may hand them back that way.
         return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
 
+    def garmin_delivers_rides(self) -> bool:
+        """Whether this account takes rides from Garmin Connect, so that an upload comes back as a copy.
+
+        intervals.icu keeps the answer in the athlete's settings: whether
+        activities are synced from Garmin at all, and optionally a list of the
+        activity types that are. Without the sync, or with a list that holds no
+        kind of ride, nothing comes back and there is nothing to wait for.
+
+        A wrong yes costs a minute of waiting. A wrong no costs nothing
+        lasting either, because every run looks for copies in the activity
+        list regardless of what this says.
+        """
+        athlete = self._send("GET", f"/athlete/{self.athlete_id}").json()
+        if not athlete.get("icu_garmin_sync_activities"):
+            return False
+        types = athlete.get("garmin_sync_activity_types")
+        # No list means every type. Otherwise any cycling type counts: Ride, GravelRide, VirtualRide, …
+        return types is None or any("Ride" in activity_type for activity_type in types)
+
     def delete_activity(self, activity_id: str) -> None:
         """Delete one activity from intervals.icu for good.
 
@@ -175,7 +194,7 @@ def garmin_copies(activities: list[dict]) -> list[Ride]:
     An activity counts as such a copy only when it came from Garmin Connect
     and starts in the very same second as a Karoo ride in the same list. The
     rewritten file keeps the Karoo's timestamps, so its copy matches exactly,
-    while a run or a paddle recorded on a Garmin watch never does. The ride it
+    while an activity a Garmin device recorded itself never does. The ride it
     is matched against is the Karoo original, which is still in the list, so
     this can never pick the only version of a ride.
 
