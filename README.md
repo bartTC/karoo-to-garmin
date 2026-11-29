@@ -227,3 +227,7 @@ just coverage     # the same, as a browsable HTML report
 
 The tests never reach intervals.icu or Garmin Connect; both are replaced by
 stand-ins, and the Karoo files are built on the spot.
+
+## License
+
+MIT
