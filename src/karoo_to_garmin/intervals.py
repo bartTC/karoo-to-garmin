@@ -9,6 +9,7 @@ file exactly as the device wrote it.
 import gzip
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from typing import Any
 
 import httpx
 
@@ -63,13 +64,13 @@ class Activity:
 
     id: str
     start: datetime  # local time, as the rider saw it
+    start_utc: datetime
     name: str
     type: str
     distance: float  # metres
     moving_time: int  # seconds
     device: str = ""  # e.g. "HAMMERHEAD Karoo"
     source: str = ""  # e.g. "GARMIN_CONNECT"
-    start_utc: datetime | None = None
     calories: int | None = None  # kcal
     work: int | None = None  # joules
     sub_sport: str | None = None  # name in the FIT profile, e.g. "gravel_cycling"
@@ -226,33 +227,30 @@ class Client:
         return resp
 
 
-def _activity(entry: dict) -> Activity:
+def _activity(entry: dict[str, Any]) -> Activity:
     """
     One entry of intervals.icu's activity list as an ``Activity``, blanks filled in.
 
-    Only the id and the local start are taken for granted. Every other field
+    Only the id and the two starts are taken for granted. Every other field
     may be missing or null in the answer and becomes an empty value here. A
     zero for calories or work counts as unknown, since no ride has none.
     """
-    start_utc = entry.get("start_date")
+    kind = entry.get("type") or ""
     return Activity(
         id=entry["id"],
         start=datetime.fromisoformat(entry["start_date_local"]),
+        start_utc=datetime.fromisoformat(entry["start_date"]).astimezone(UTC),
         name=entry.get("name") or "",
-        type=entry.get("type") or "",
+        type=kind,
         distance=entry.get("distance") or 0.0,
         moving_time=entry.get("moving_time") or 0,
         device=entry.get("device_name") or "",
         source=entry.get("source") or "",
-        start_utc=datetime.fromisoformat(start_utc).astimezone(UTC)
-        if start_utc
-        else None,
         calories=entry.get("calories") or None,
         work=entry.get("icu_joules") or None,
         # The activity type is the rider's own word for the ride and wins.
         # Failing that, a session on the trainer is at least known to be indoors.
-        sub_sport=SUB_SPORTS.get(entry.get("type"))
-        or (INDOOR if entry.get("trainer") else None),
+        sub_sport=SUB_SPORTS.get(kind) or (INDOOR if entry.get("trainer") else None),
     )
 
 

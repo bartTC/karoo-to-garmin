@@ -73,15 +73,10 @@ def test_missing_fields_do_not_break_a_ride():
         moving_time=None,
         calories=None,
     )
-    del bare["start_date"], bare["icu_joules"], bare["trainer"]
+    del bare["icu_joules"], bare["trainer"]
     [ride] = karoo_rides(listed(bare))
     assert (ride.name, ride.distance, ride.moving_time) == ("", 0.0, 0)
-    assert (ride.start_utc, ride.calories, ride.work, ride.sub_sport) == (
-        None,
-        None,
-        None,
-        None,
-    )
+    assert (ride.calories, ride.work, ride.sub_sport) == (None, None, None)
 
 
 def test_start_utc_is_the_same_moment_whatever_the_local_clock_says():
@@ -111,12 +106,18 @@ def test_sub_sport_follows_the_activity_type_and_the_trainer_flag(fields, sub_sp
 
 def test_every_sub_sport_is_one_the_fit_profile_knows():
     for name in [*SUB_SPORTS.values(), INDOOR]:
-        assert SubSport[name.upper()]
+        assert name.upper() in SubSport.__members__
 
 
 def test_filename_sorts_by_date_and_keeps_the_id():
     ride = Activity(
-        "i12345678", datetime(2026, 10, 3, 9, 30, 0), "Morning Ride", "Ride", 0, 0
+        id="i12345678",
+        start=datetime(2026, 10, 3, 9, 30, 0),
+        start_utc=datetime(2026, 10, 3, 9, 30, 0, tzinfo=UTC),
+        name="Morning Ride",
+        type="Ride",
+        distance=0,
+        moving_time=0,
     )
     assert ride.filename == "2026-10-03_i12345678.fit"
 

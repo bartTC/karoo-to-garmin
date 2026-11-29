@@ -19,13 +19,21 @@ replace *ARGS:
 cleanup *ARGS:
     uv run karoo-to-garmin --cleanup {{ARGS}}
 
+# Everything: ruff, ty, then the test suite
+test *ARGS: lint types (pytest ARGS)
+
 # Run the test suite with coverage
-test *ARGS:
+pytest *ARGS:
     uv run pytest {{ARGS}}
 
-# Lint with ruff
+# Type-check with ty
+types:
+    uv run ty check
+
+# Lint with ruff, and check the formatting
 lint:
     uv run ruff check src tests
+    uv run ruff format --check src tests
 
 # Coverage as a browsable HTML report
 coverage:

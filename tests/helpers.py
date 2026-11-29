@@ -136,7 +136,10 @@ def _message[M: DataMessage](kind: type[M], **fields: object) -> M:
 
 
 def activity(
-    activity_id: str, start: str, device: str = "HAMMERHEAD Karoo", **extra: object
+    activity_id: str,
+    start: str,
+    device: str | None = "HAMMERHEAD Karoo",
+    **extra: object,
 ) -> dict:
     """One entry of intervals.icu's activity list, cut down to what the client reads."""
     return {
@@ -327,6 +330,7 @@ class FakeGarmin:
                 raise GarminConnectAuthenticationError(msg)
             return
         if self.wants_mfa:
+            assert self._prompt_mfa, "Garmin wants a code and there is nobody to ask"
             self.mfa_codes.append(self._prompt_mfa())
         Path(tokenstore, "garmin_tokens.json").write_text("{}")
 

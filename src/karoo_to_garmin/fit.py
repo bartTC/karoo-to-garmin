@@ -9,6 +9,7 @@ have to belong together. Everything else in the file stays as the Karoo wrote it
 from copy import deepcopy
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
 lazy from pathlib import Path
 
 from fit_file_faker.fit_editor import FitEditor
@@ -32,6 +33,11 @@ GARMIN = 1  # FIT manufacturer id
 
 # The messages that carry the ride itself. They must survive the rewrite untouched.
 RIDE_DATA = ("record_mesgs", "lap_mesgs")
+
+# What a sub sport reads as when the file says nothing: no value, or "generic",
+# which is the Karoo's way of saying nothing. fit_tool hands the value back as
+# a bare number, though it promises the enum, so both spellings are listed.
+NO_SUB_SPORT = (None, SubSport.GENERIC, SubSport.GENERIC.value)
 
 # Products newer than the FIT profile that fit-file-faker ships.
 NEWER_PRODUCTS = {4440: "Edge 1050"}
@@ -165,9 +171,7 @@ def _add(source: FitFile, additions: Additions) -> None:
     wanted = additions.for_session()
     if not wanted:
         return
-    sub_sport = (
-        SubSport[additions.sub_sport.upper()].value if additions.sub_sport else None
-    )
+    sub_sport = SubSport[additions.sub_sport.upper()] if additions.sub_sport else None
     for record in source.records:
         if not isinstance(record.message, SessionMessage | SportMessage):
             continue
@@ -177,11 +181,7 @@ def _add(source: FitFile, additions: Additions) -> None:
                 message.total_calories = additions.calories
             if additions.work is not None and message.total_work is None:
                 message.total_work = additions.work
-        # "Generic" is the Karoo's way of saying nothing, so it counts as empty.
-        if sub_sport is not None and message.sub_sport in (
-            None,
-            SubSport.GENERIC.value,
-        ):
+        if sub_sport is not None and message.sub_sport in NO_SUB_SPORT:
             message.sub_sport = sub_sport
 
 
@@ -195,12 +195,13 @@ def _rebuilt[M: DataMessage](message: M) -> M:
     """
     fresh = type(message)()
     fresh.developer_fields = deepcopy(message.developer_fields)
+    targets = {field.field_id: field for field in fresh.fields}
     for field in message.fields:
         if not field.encoded_values or all(
             value is None for value in field.encoded_values
         ):
             continue
-        target = fresh.get_field(field.field_id)
+        target = targets[field.field_id]
         for index, value in enumerate(field.encoded_values):
             target.set_encoded_value(index, value, check_validity=False)
     return fresh
@@ -256,7 +257,7 @@ def check(
         raise FitError(msg)
 
 
-def _decode(path: Path) -> dict:
+def _decode(path: Path) -> dict[str, Any]:
     """
     Decode a FIT file into the Garmin SDK's dictionary of message lists.
 
@@ -277,4 +278,4 @@ def _decode(path: Path) -> dict:
     if errors:
         msg = f"{path.name} cannot be decoded: {errors[0]}"
         raise FitError(msg)
-    return messages
+    return dict(messages)

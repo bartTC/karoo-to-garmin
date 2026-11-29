@@ -19,9 +19,10 @@ import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import NoReturn
 
 from dotenv import find_dotenv, load_dotenv
-from rich.console import Console
+from rich.console import Console, JustifyMethod
 from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
@@ -51,6 +52,18 @@ COPY_POLL = 5
 
 console = Console(highlight=False)
 
+# The preview's columns, and the side each one is aligned to.
+COLUMNS: tuple[tuple[str, JustifyMethod], ...] = (
+    ("#", "right"),
+    ("Date", "left"),
+    ("Start", "left"),
+    ("Ride", "left"),
+    ("Sport", "left"),
+    ("Distance", "right"),
+    ("Moving", "right"),
+    ("kcal", "right"),
+)
+
 PANEL_WIDTH = 78
 
 
@@ -70,7 +83,7 @@ def panel(body: str, title: str, border_style: str) -> Panel:
     )
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     """
     Print an error panel and end the program with exit code 1.
 
@@ -320,16 +333,7 @@ def render_table(rides: list[Activity]) -> Table:
     would read square brackets in a name as markup.
     """
     table = Table(box=None, pad_edge=False, header_style="bold")
-    for column, justify in (
-        ("#", "right"),
-        ("Date", "left"),
-        ("Start", "left"),
-        ("Ride", "left"),
-        ("Sport", "left"),
-        ("Distance", "right"),
-        ("Moving", "right"),
-        ("kcal", "right"),
-    ):
+    for column, justify in COLUMNS:
         table.add_column(column, justify=justify)
     for n, ride in enumerate(rides, 1):
         table.add_row(

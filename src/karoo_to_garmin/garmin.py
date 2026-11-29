@@ -9,7 +9,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
-lazy from collections.abc import Callable, Iterator
+from typing import Any
+lazy from collections.abc import Callable, Generator
 lazy from pathlib import Path
 
 import garminconnect
@@ -257,7 +258,7 @@ def find_upload(uploads: list[Uploaded], start: datetime) -> Uploaded | None:
 
 
 @contextmanager
-def _translated(what: str) -> Iterator[None]:
+def _translated(what: str) -> Generator[None]:
     """
     Turn python-garminconnect's errors in the block into this package's own.
 
@@ -280,7 +281,7 @@ def _translated(what: str) -> Iterator[None]:
         raise GarminError(msg) from exc
 
 
-def _activity_id(result: object) -> int | None:
+def _activity_id(result: dict[str, Any] | None) -> int | None:
     """
     Garmin's id for the new activity, if the answer carries one.
 
@@ -290,7 +291,6 @@ def _activity_id(result: object) -> int | None:
     A missing id is therefore normal and returned as None, never treated as a
     failed upload.
     """
-    try:
-        return result["detailedImportResult"]["successes"][0]["internalId"]
-    except KeyError, IndexError, TypeError:
-        return None
+    report = (result or {}).get("detailedImportResult") or {}
+    successes = report.get("successes") or [{}]
+    return successes[0].get("internalId")

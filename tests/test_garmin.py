@@ -243,7 +243,7 @@ def test_failed_delete_is_a_garmin_error(tmp_path):
 def test_listing_errors_are_translated(tmp_path, raised, error, message):
     garmin, fake = logged_in(tmp_path)
 
-    def fail(*args):
+    def fail(startdate: str, enddate: str) -> list[dict]:
         raise raised
 
     fake.get_activities_by_date = fail

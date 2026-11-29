@@ -277,9 +277,11 @@ does not ask for a one-time code.
 ## Development
 
 ```
-just test         # run the suite with coverage
-just coverage     # the same, as a browsable HTML report
-just lint         # ruff, with every rule switched on
+just test         # everything: ruff, ty, then the test suite
+just pytest       # only the test suite, with coverage
+just lint         # ruff with every rule switched on, and the formatting
+just types        # the type check with ty
+just coverage     # the suite's coverage as a browsable HTML report
 ```
 
 The tests never reach intervals.icu or Garmin Connect; both are replaced by

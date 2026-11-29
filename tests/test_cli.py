@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -39,7 +40,8 @@ def run(monkeypatch, capsys):
         monkeypatch.setattr(
             cli,
             "GarminConnect",
-            lambda token_dir: GarminConnect(token_dir, api=garmin.api),
+            # The fake is not the real client's type; it only answers like one.
+            lambda token_dir: GarminConnect(token_dir, api=cast("Any", garmin.api)),
         )
         monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: tty, raising=False)
         if confirm is not None:

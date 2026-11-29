@@ -1,15 +1,27 @@
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 
 from karoo_to_garmin.garmin import DUPLICATE, UPLOADED, Upload
 from karoo_to_garmin.intervals import Activity
 from karoo_to_garmin.store import Store
 
 RIDE = Activity(
-    "i1", datetime(2026, 10, 3, 9, 30, 0), "Café loop", "Ride", 42000.0, 7200
+    id="i1",
+    start=datetime(2026, 10, 3, 9, 30, 0),
+    start_utc=datetime(2026, 10, 3, 9, 30, 0, tzinfo=UTC),
+    name="Café loop",
+    type="Ride",
+    distance=42000.0,
+    moving_time=7200,
 )
 OTHER = Activity(
-    "i2", datetime(2026, 11, 30, 9, 0, 0), "Morning Ride", "Ride", 1000.0, 600
+    id="i2",
+    start=datetime(2026, 11, 30, 9, 0, 0),
+    start_utc=datetime(2026, 11, 30, 9, 0, 0, tzinfo=UTC),
+    name="Morning Ride",
+    type="Ride",
+    distance=1000.0,
+    moving_time=600,
 )
 
 
