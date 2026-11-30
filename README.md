@@ -125,11 +125,13 @@ is skipped and reported, the others still go.
 Only rides the Karoo recorded are listed. Whatever a Garmin device recorded is
 on Garmin Connect already and is never touched.
 
-## Setup
+## Requirements
 
-You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems).
-`uv` installs the dependencies and Python 3.15, which this needs, on the first
-run.
+- [uv](https://docs.astral.sh/uv/), which runs the tool and installs its
+  dependencies
+- [just](https://just.systems), for the commands below
+
+## Setup
 
 Copy `.env.example` to `.env` and fill in what you want to keep in a file.
 Only `GARMIN_UNIT_ID` has to be there. The API key and the Garmin login are
