@@ -7,6 +7,10 @@ default:
 run *ARGS:
     uv run karoo-to-garmin {{ARGS}}
 
+# Upload today's Karoo rides to Garmin Connect, without asking
+today *ARGS:
+    uv run karoo-to-garmin --since {{datetime("%Y-%m-%d")}} --until {{datetime("%Y-%m-%d")}} --yes {{ARGS}}
+
 # Fetch and rewrite the new Karoo rides, never upload
 check *ARGS:
     uv run karoo-to-garmin --dry-run {{ARGS}}

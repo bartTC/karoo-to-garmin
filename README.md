@@ -167,11 +167,13 @@ GARMIN_PASSWORD=your_password
 | Command | What it does |
 | --- | --- |
 | `just run` | Lists the Karoo rides that are not on Garmin Connect yet, asks, uploads them, and deletes the copies Garmin sends back to intervals.icu |
+| `just today` | Like `just run`, but only for today's rides and without asking |
 | `just check` | Shows the same list and makes the copies, but uploads and deletes nothing |
 | `just replace` | Uploads the rides of a period again; the version on Garmin Connect is deleted first |
 | `just cleanup` | Uploads nothing; only deletes the copies Garmin sent back to intervals.icu |
 
-All four take the same flags:
+All of them take the same flags (`just today` sets `--since`, `--until` and
+`--yes` itself):
 
 | Flag | Default | Meaning |
 | ---- | ------- | ------- |

@@ -22,7 +22,7 @@ contain.
   file, carry the new device, and hold exactly the records, laps and session
   of the original.
 - Preview of the rides to upload, then a confirmation prompt; `--dry-run` and
-  `--yes`.
+  `--yes`. `just today` uploads the day's rides without asking.
 - Upload to Garmin Connect. The login comes from `GARMIN_EMAIL` and
   `GARMIN_PASSWORD` or is typed in; the one-time code is always asked for and
   never stored. After the first login a saved token is used instead.
